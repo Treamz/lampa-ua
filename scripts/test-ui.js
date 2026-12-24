@@ -832,12 +832,25 @@ function testOnePiece() {
       check('«Фільтр»: озвучка й «Інший запит»', !!query && !!voice && voice.items.length > 1, (fsel.items || []).map(function (i) { return i.title + (i.subtitle ? ' [' + i.subtitle + ']' : ''); }).join(' | '));
       Select.close();
 
-      var players = log.players.length;
-      first.trigger('hover:enter');
+      var key1 = first.attr('data-uas-key');
       return waitFor(function () {
-        return log.players.length > players ? log.players[log.players.length - 1] : null;
-      }, 90000).then(function (file) {
+        return key1 && Lampa.ua_sources_streams.get(key1);
+      }, 90000).then(function (cached) {
+        check('(а) після відмалювання кэш потоків наповнюється для першої серії (префетч)', !!cached && !!cached.url, short(cached.url));
+        return null;
+      }, function (e) {
+        check('(а) після відмалювання кэш потоків наповнюється для першої серії (префетч)', false, e.message + ' key=' + key1);
+      }).then(function () {
+        var players = log.players.length;
+        first.trigger('hover:enter');
+        var sync = log.players.length > players;
+        check('(б) потік у кэші → Lampa.Player.play викликано синхронно, до виходу з hover:enter', sync);
+        return waitFor(function () {
+          return log.players.length > players ? log.players[log.players.length - 1] : null;
+        }, 90000);
+      }).then(function (file) {
         check('натискання серії → Lampa.Player.play з m3u8', /\.m3u8/i.test(file.url), short(file.url));
+        check('у браузері Referer у файлі не передається', !file.headers, JSON.stringify(file.headers || null));
         check('у файлі є timeline з тим самим хешем, що й у картки', file.timeline && first.find('.time-line').attr('data-hash') === file.timeline.hash);
         var pl = log.playlists[log.playlists.length - 1] || [];
         check('плейлист серій передано в Lampa.Player.playlist', pl.length === list.length, pl.length + ' елем.');
@@ -845,6 +858,12 @@ function testOnePiece() {
         check('рядок історії: «Продовжити: серія 1»', hist2.indexOf('Продовжити: серія 1') >= 0, hist2);
         var saved = Lampa.Storage.get('uas_choice', {})['tmdb:37854'] || {};
         check('джерело збережено для картки', saved.source === 'animeon');
+        return testPlaylistCell(pl, list).then(function () {
+          return testIosGesture(html, list);
+        }).then(function () {
+          return voice;
+        });
+      }).then(function (voice) {
         if (voice && voice.items.length > 1) {
           html.find('.filter--filter').trigger('hover:enter');
           var group = Select.last.items.filter(function (i) { return i.stype === 'voice'; })[0];
@@ -869,6 +888,76 @@ function testOnePiece() {
   }, function (e) {
     check('пошук «Ван Піс» завершився', false, e.message);
     view.comp.destroy();
+  });
+}
+
+/* Плейлист: наступна серія префетчиться після старту поточної, і url(call) комірки
+   віддає потік з кэшу синхронно — автоперехід не впирається в автозапуск. */
+function testPlaylistCell(pl, list) {
+  var key2 = list.eq(1).attr('data-uas-key');
+  var cell = pl[1];
+  if (!check('плейлист: друга серія — комірка з url(call)', cell && typeof cell.url === 'function')) return Promise.resolve();
+  return waitFor(function () {
+    return Lampa.ua_sources_streams.get(key2);
+  }, 90000).then(function () {
+    var called = false;
+    cell.url(function () {
+      called = true;
+    });
+    check('плейлист: наступна серія вже в кэші, url(call) викликає call синхронно', called && /\.m3u8/i.test(cell.url), short(cell.url));
+  }, function (e) {
+    check('плейлист: наступна серія префетчиться в кэш', false, e.message);
+  });
+}
+
+/* (в) iOS: підставляємо UA iPhone. Без кэшу перше натискання лише резолвить і просить
+   натиснути ще раз (play не викликається), друге — грає синхронно з кэшу. */
+function setUserAgent(ua) {
+  Object.defineProperty(global, 'navigator', { value: { userAgent: ua, maxTouchPoints: 5 }, configurable: true, writable: true });
+}
+
+function testIosGesture(html, list) {
+  var realNav = Object.getOwnPropertyDescriptor(global, 'navigator');
+  setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1');
+  function restore() {
+    if (realNav) Object.defineProperty(global, 'navigator', realNav);
+    else delete global.navigator;
+  }
+  var target = null;
+  var i;
+  for (i = 9; i < list.length; i++) {
+    var key = $(list[i]).attr('data-uas-key');
+    if (key && !Lampa.ua_sources_streams.get(key)) {
+      target = $(list[i]);
+      break;
+    }
+  }
+  if (!check('(в) iOS: є картка без кэшу', !!target)) {
+    restore();
+    return Promise.resolve();
+  }
+  var name = target.find('.online-prestige__title').text();
+  var players = log.players.length;
+  var notes = log.noty.length;
+  target.trigger('hover:enter');
+  check('(в) iOS: перше натискання без кэшу не викликає play одразу', log.players.length === players, name);
+  return waitFor(function () {
+    return log.noty.slice(notes).some(function (t) {
+      return /натисніть ще раз/.test(t);
+    });
+  }, 90000).then(function () {
+    check('(в) iOS: після резолву play не викликано, показано «Відео готове — натисніть ще раз»', log.players.length === players, log.noty.slice(notes).join(' | '));
+    check('(в) iOS: картка позначена як готова', target.hasClass('uas_ready') && target.find('.uas_ready__badge').length === 1);
+    target.trigger('hover:enter');
+    var sync = log.players.length === players + 1;
+    var file = log.players[log.players.length - 1] || {};
+    check('(в) iOS: друге натискання грає синхронно з кэшу', sync && /\.m3u8/i.test(file.url), short(file.url));
+    check('(в) iOS: без заголовка Referer', !file.headers);
+  }, function (e) {
+    check('(в) iOS: підказка «натисніть ще раз»', false, e.message + '; noty: ' + log.noty.slice(-2).join(' | '));
+  }).then(restore, function (e) {
+    restore();
+    throw e;
   });
 }
 

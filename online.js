@@ -2703,6 +2703,7 @@
     '& .online-empty-template__ico{width:4em;height:4em;margin-right:2.4em}' +
     '& .online-empty-template__body{height:1.7em;width:70%}' +
     '& .online-empty-template+.online-empty-template{margin-top:1em}' +
+    '& .uas_ready__badge{display:inline-block;margin-left:.6em;padding:.1em .5em;border-radius:.3em;background:rgba(255,255,255,.18);font-size:.85em}' +
     '@media screen and (max-width:480px){& .online-prestige__body{padding:.8em 1.2em}& .online-prestige__img{width:7em;min-height:6em}& .online-prestige__title{font-size:1.4em}}' +
     '</style>').replace(/&/g, '.uas_online');
 
@@ -2905,6 +2906,56 @@
         });
       }
       return dleClients[key];
+    }
+
+    /* Кэш готових потоків на 30 хв (підписи Moon і токени Ashdi живуть довше).
+       Ключ — джерело + тайтл + озвучка + серія. Потрібен, щоб на iOS запускати плеєр
+       синхронно в обробнику натискання: video.play() зі звуком iOS дозволяє лише
+       одразу після жесту, а резолв через проксі триває кілька секунд. */
+    var streamCache = createCache(300, 30 * 60 * 1000);
+    var streamPending = {};
+    /* Для діагностики й scripts/test-ui.js. */
+    root.Lampa.ua_sources_streams = streamCache;
+
+    function fetchStream(key, resolver) {
+      var hit = streamCache.get(key);
+      if (hit) return Promise.resolve(hit);
+      if (streamPending[key]) return streamPending[key];
+      var p = Promise.resolve().then(resolver).then(function (stream) {
+        delete streamPending[key];
+        if (stream && stream.url) streamCache.set(key, stream);
+        return stream;
+      }, function (err) {
+        delete streamPending[key];
+        throw err;
+      });
+      streamPending[key] = p;
+      return p;
+    }
+
+    function isAndroid() {
+      try {
+        return !!(Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('android'));
+      } catch (e) {
+        return false;
+      }
+    }
+
+    /* iOS/iPadOS (Safari, PWA, WebView): запуск відео лише в межах жесту користувача. */
+    function needsGesture() {
+      if (isAndroid()) return false;
+      try {
+        if (Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('apple')) return true;
+      } catch (e) {}
+      var nav = root.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+      var ua = nav && nav.userAgent ? String(nav.userAgent) : '';
+      if (/iPhone|iPad|iPod/i.test(ua)) return true;
+      if (/Macintosh/i.test(ua) && nav.maxTouchPoints > 1) return true;
+      /* Без MediaSource лише на сенсорних пристроях: старі Tizen/webOS теж без MSE,
+         але автозапуск там дозволено, і зайве друге натискання їм не потрібне. */
+      var touch = !!(nav && nav.maxTouchPoints > 0) || (root.document && 'ontouchstart' in root);
+      if (touch && root.document && !root.MediaSource && !root.WebKitMediaSource && !root.ManagedMediaSource) return true;
+      return false;
     }
 
     function sourceById(id) {
@@ -3388,6 +3439,7 @@
       function reset() {
         last = null;
         entries = [];
+        prefetchQueue = [];
         clearImages();
         if (scroll.clear) scroll.clear();
         else scroll.body().empty();
@@ -3818,6 +3870,7 @@
         for (i = 0; i < view.voices.length; i++) {
           (function (voice) {
             var player = bestListPlayer(voice.players);
+            var eps = null;
             list.push({
               title: item.title || title,
               number: 0,
@@ -3828,19 +3881,16 @@
               time: movie.runtime ? secondsToTime(movie.runtime * 60) : '',
               info: [voiceLabel(voice), player.name],
               hash: animeonHash(item, { episode: 1 }),
-              play: function () {
-                if (Lampa.Loading && Lampa.Loading.start) Lampa.Loading.start();
-                client().episodes(item.id, player.id, voice.id, 0, 100).then(alive(function (page) {
-                  if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
-                  if (!page.episodes.length) {
-                    noty('Відео не знайдено');
-                    return;
-                  }
-                  playEpisode(item, voice, player, page.episodes, 0);
-                }), alive(function (err) {
-                  if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
-                  noty(failText(err));
-                }));
+              key: animeonKey(item, voice, { episode: 'film' }),
+              resolve: function () {
+                return client().episodes(item.id, player.id, voice.id, 0, 100).then(function (page) {
+                  if (!page.episodes.length) throw error('Відео не знайдено', 404);
+                  eps = page.episodes;
+                  return resolveAnimeon(item, voice, player, eps[0]);
+                });
+              },
+              launch: function (stream) {
+                launchAnimeon(item, voice, player, eps || [{ episode: 1 }], 0, stream);
               }
             });
           })(view.voices[i]);
@@ -3881,8 +3931,12 @@
                 image: ep.poster || '',
                 info: [voiceLabel(voice), player.name],
                 hash: animeonHash(item, ep),
-                play: function () {
-                  playEpisode(item, voice, player, eps, index);
+                key: animeonKey(item, voice, ep),
+                resolve: function () {
+                  return resolveAnimeon(item, voice, player, ep);
+                },
+                launch: function (stream) {
+                  launchAnimeon(item, voice, player, eps, index, stream);
                 }
               });
             })(eps[i], i);
@@ -3964,6 +4018,7 @@
       }
 
       function drawDle(t) {
+        var src = source;
         var page = view.dle;
         var season = page.tree[view.seasonIdx] || page.tree[0];
         updateFilter();
@@ -3983,8 +4038,12 @@
                 info: [voice.name, voice.players.join(', ')],
                 quality: page.year || '',
                 hash: timelineHash(page, season, voice.episodes[0]),
-                play: function () {
-                  playDle(source, page, season, voice, voice.episodes, 0);
+                key: dleKey(src, page, season, voice, voice.episodes[0]),
+                resolve: function () {
+                  return dleClient(src).play(voice.episodes[0], page.url);
+                },
+                launch: function (stream) {
+                  launchDle(src, page, season, voice, voice.episodes, 0, stream);
                 }
               });
             })(season.voices[f]);
@@ -4014,8 +4073,12 @@
                 rate: te && te.vote_average ? parseFloat(te.vote_average).toFixed(1) : '',
                 info: [voice.name, voice.players.join(', ')],
                 hash: timelineHash(page, season, ep),
-                play: function () {
-                  playDle(source, page, season, voice, voice.episodes, index);
+                key: dleKey(src, page, season, voice, ep),
+                resolve: function () {
+                  return dleClient(src).play(ep, page.url);
+                },
+                launch: function (stream) {
+                  launchDle(src, page, season, voice, voice.episodes, index, stream);
                 }
               });
             })(slice[i], offset + i);
@@ -4087,11 +4150,108 @@
           } catch (e) {}
         }
         if (tl && Number(tl.percent) >= 90) image.append('<div class="online-prestige__viewed">' + viewedIcon() + '</div>');
+        entry.el = el;
+        if (entry.key) el.attr('data-uas-key', entry.key);
+        if (entry.key && streamCache.get(entry.key) && needsGesture()) markReady(entry);
         el.on('hover:enter', function () {
           enter(entry);
         });
         bindFocus(el);
+        /* Пульт ТВ: фокус на картці — готуємо її потік заздалегідь. */
+        el.on('hover:focus', function () {
+          prefetch(entry, true);
+        });
         return el;
+      }
+
+      /* ---------- Потоки: префетч і запуск у межах жесту ---------- */
+
+      var prefetchQueue = [];
+      var prefetchBusy = 0;
+
+      function markReady(entry) {
+        if (!entry || !entry.el || entry.el.hasClass('uas_ready')) return;
+        entry.el.addClass('uas_ready');
+        entry.el.find('.online-prestige__quality').append('<span class="uas_ready__badge">Готово ▶</span>');
+      }
+
+      /* Тихо в фоні, не більше двох одночасно; черга скидається при зміні списку. */
+      function prefetch(job, urgent) {
+        if (destroyed || !job || !job.key || !job.resolve) return;
+        if (streamCache.get(job.key) || streamPending[job.key]) return;
+        var i;
+        for (i = 0; i < prefetchQueue.length; i++) {
+          if (prefetchQueue[i].key === job.key) {
+            if (!urgent) return;
+            prefetchQueue.splice(i, 1);
+            break;
+          }
+        }
+        if (urgent) prefetchQueue.unshift(job);
+        else prefetchQueue.push(job);
+        pumpPrefetch();
+      }
+
+      function pumpPrefetch() {
+        while (!destroyed && prefetchBusy < 2 && prefetchQueue.length) {
+          var job = prefetchQueue.shift();
+          if (streamCache.get(job.key) || streamPending[job.key]) continue;
+          prefetchBusy++;
+          (function (job) {
+            fetchStream(job.key, job.resolve).then(function () {
+              if (!destroyed && needsGesture()) markReady(job);
+            }, function (err) {
+              debug('префетч', err && err.message);
+            }).then(function () {
+              prefetchBusy--;
+              pumpPrefetch();
+            });
+          })(job);
+        }
+      }
+
+      /* Після відмалювання: серія з «Продовжити», далі перші три; для фільму — усі озвучки (до 8). */
+      function schedulePrefetch(list, w) {
+        var i;
+        for (i = 0; i < list.length; i++) if (sameEntry(w, list[i])) prefetch(list[i]);
+        var film = list.length && !list[0].number;
+        var limit = Math.min(list.length, film ? 8 : 3);
+        for (i = 0; i < limit; i++) prefetch(list[i]);
+      }
+
+      function loadStart() {
+        if (Lampa.Loading && Lampa.Loading.start) Lampa.Loading.start();
+      }
+
+      function loadStop() {
+        if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
+      }
+
+      /* Потік у кэші — плеєр запускається синхронно, у тому ж обробнику натискання.
+         Немає — резолвимо; на iOS після резолву просимо натиснути ще раз, бо жест уже минув. */
+      function startEntry(entry) {
+        var hit = streamCache.get(entry.key);
+        if (hit) {
+          entry.launch(hit);
+          return;
+        }
+        if (entry.waiting) return;
+        entry.waiting = true;
+        loadStart();
+        fetchStream(entry.key, entry.resolve).then(alive(function (stream) {
+          entry.waiting = false;
+          loadStop();
+          if (needsGesture()) {
+            markReady(entry);
+            noty('Відео готове — натисніть ще раз');
+            return;
+          }
+          entry.launch(stream);
+        }), alive(function (err) {
+          entry.waiting = false;
+          loadStop();
+          noty(failText(err));
+        }));
       }
 
       function enter(entry) {
@@ -4111,7 +4271,7 @@
           episode: entry.episode,
           film: !entry.number
         });
-        entry.play();
+        startEntry(entry);
       }
 
       function sameEntry(w, entry) {
@@ -4174,6 +4334,7 @@
         }
         last = focus || first;
         loading(false);
+        schedulePrefetch(list, w);
       }
       function bestListPlayer(players) {
         var list = players.slice().sort(function (a, b) {
@@ -4203,71 +4364,17 @@
         });
       }
 
-      function playEpisode(item, voice, listPlayer, episodes, index) {
+      function animeonKey(item, voice, ep) {
+        return ['animeon', client().host, item.id, voice.id, ep.episode || ep.id].join('|');
+      }
+
+      /* Потік серії AnimeON: плеєри озвучки по черзі (Ashdi → Moon → Fenix), перший прямий потік. */
+      function resolveAnimeon(item, voice, listPlayer, ep) {
         voice._listPlayer = listPlayer;
-        var current = episodes[index];
-        if (!current) return;
-        if (Lampa.Loading && Lampa.Loading.start) Lampa.Loading.start();
         var order = voice.players.slice().sort(function (a, b) {
           return playerRank(a.name) - playerRank(b.name);
         });
-        var tried = {};
-        function stopLoad() {
-          if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
-        }
-        function launch(stream) {
-          stopLoad();
-          var playTitle = item.title + ' — Серія ' + current.episode + ' · ' + voice.name;
-          var file = {
-            title: playTitle,
-            url: stream.url
-          };
-          if (stream.quality) file.quality = stream.quality;
-          if (stream.subtitles && stream.subtitles.length) file.subtitles = stream.subtitles;
-          if (stream.referer) file.headers = { Referer: stream.referer };
-          if (stream.external) {
-            noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
-          }
-          try {
-            var hash = animeonHash(item, current);
-            if (hash && Lampa.Timeline && Lampa.Timeline.view) file.timeline = Lampa.Timeline.view(hash);
-          } catch (e) {}
-          var playlist = [];
-          var i;
-          for (i = 0; i < episodes.length; i++) {
-            (function (ep, pos) {
-              if (pos === index) {
-                playlist.push(file);
-                return;
-              }
-              var cell = { title: item.title + ' — Серія ' + ep.episode };
-              try {
-                var cellHash = animeonHash(item, ep);
-                if (cellHash && Lampa.Timeline && Lampa.Timeline.view) cell.timeline = Lampa.Timeline.view(cellHash);
-              } catch (e3) {}
-              cell.url = function (call) {
-                resolveOne(ep, 0, null).then(function (next) {
-                  cell.url = next.url;
-                  if (next.subtitles) cell.subtitles = next.subtitles;
-                  call();
-                }, function (err) {
-                  cell.url = '';
-                  noty(failText(err));
-                  call();
-                });
-              };
-              playlist.push(cell);
-            })(episodes[i], i);
-          }
-          try {
-            Lampa.Player.play(file);
-            if (Lampa.Player.playlist) Lampa.Player.playlist(playlist);
-          } catch (e2) {
-            noty('Не вдалося відкрити плеєр');
-            debug(e2);
-          }
-        }
-        function resolveOne(ep, playerIndex, lastExternal) {
+        function step(playerIndex, lastExternal) {
           if (playerIndex >= order.length) {
             if (lastExternal) return Promise.resolve(lastExternal);
             return Promise.reject(error('Не вдалося отримати відео', 404));
@@ -4275,7 +4382,7 @@
           var player = order[playerIndex];
           var known = player.id === listPlayer.id ? ep.id : 0;
           return episodeIdFor(item, voice, player, ep.episode, known).then(function (epId) {
-            if (!epId) return resolveOne(ep, playerIndex + 1, lastExternal);
+            if (!epId) return step(playerIndex + 1, lastExternal);
             return client().episodeLink(epId).then(function (link) {
               var videoUrl = rewritePlayer(link.videoUrl);
               return resolveVideo(videoUrl, {
@@ -4285,20 +4392,90 @@
               });
             }).then(function (stream) {
               if (stream && stream.url && !stream.external) return stream;
-              return resolveOne(ep, playerIndex + 1, stream && stream.url ? stream : lastExternal);
+              return step(playerIndex + 1, stream && stream.url ? stream : lastExternal);
             }, function (err) {
               debug('плеєр', player.name, err && err.message);
-              tried[player.name] = true;
-              return resolveOne(ep, playerIndex + 1, lastExternal);
+              return step(playerIndex + 1, lastExternal);
             });
           }, function () {
-            return resolveOne(ep, playerIndex + 1, lastExternal);
+            return step(playerIndex + 1, lastExternal);
           });
         }
-        resolveOne(current, 0, null).then(alive(launch), alive(function (err) {
-          stopLoad();
-          noty(failText(err));
-        }));
+        return step(0, null);
+      }
+
+      /* Комірка плейлиста: Lampa викликає url(call) по «наступна»; з кэшу — синхронно. */
+      function playlistCell(name, hash, key, resolver) {
+        var cell = { title: name };
+        var tl = timelineView(hash);
+        if (tl) cell.timeline = tl;
+        function apply(stream) {
+          var f = streamToFile(stream, name);
+          cell.url = f.url;
+          if (f.quality) cell.quality = f.quality;
+          if (f.subtitles) cell.subtitles = f.subtitles;
+          if (f.headers) cell.headers = f.headers;
+        }
+        cell.url = function (call) {
+          var hit = streamCache.get(key);
+          if (hit) {
+            apply(hit);
+            call();
+            return;
+          }
+          fetchStream(key, resolver).then(function (stream) {
+            apply(stream);
+            call();
+          }, function (err) {
+            cell.url = '';
+            noty(failText(err));
+            call();
+          });
+        };
+        return cell;
+      }
+
+      function openPlayer(file, playlist) {
+        try {
+          Lampa.Player.play(file);
+          if (playlist.length > 1 && Lampa.Player.playlist) Lampa.Player.playlist(playlist);
+        } catch (e) {
+          noty('Не вдалося відкрити плеєр');
+          debug(e);
+        }
+      }
+
+      /* Синхронний запуск готового потоку AnimeON + плейлист серій + префетч наступної. */
+      function launchAnimeon(item, voice, listPlayer, episodes, index, stream) {
+        var current = episodes[index];
+        if (!current || !stream) return;
+        if (stream.external) noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
+        var file = streamToFile(stream, item.title + ' — Серія ' + current.episode + ' · ' + voice.name);
+        var tl = timelineView(animeonHash(item, current));
+        if (tl) file.timeline = tl;
+        var playlist = [];
+        var i;
+        for (i = 0; i < episodes.length; i++) {
+          (function (ep, pos) {
+            if (pos === index) {
+              playlist.push(file);
+              return;
+            }
+            playlist.push(playlistCell(item.title + ' — Серія ' + ep.episode, animeonHash(item, ep), animeonKey(item, voice, ep), function () {
+              return resolveAnimeon(item, voice, listPlayer, ep);
+            }));
+          })(episodes[i], i);
+        }
+        openPlayer(file, playlist);
+        var next = episodes[index + 1];
+        if (next) {
+          prefetch({
+            key: animeonKey(item, voice, next),
+            resolve: function () {
+              return resolveAnimeon(item, voice, listPlayer, next);
+            }
+          });
+        }
       }
 
       function timelineHash(page, season, ep) {
@@ -4316,72 +4493,52 @@
         var file = { title: name, url: stream.url };
         if (stream.quality) file.quality = stream.quality;
         if (stream.subtitles && stream.subtitles.length) file.subtitles = stream.subtitles;
-        if (stream.referer) file.headers = { Referer: stream.referer };
+        /* Referer потрібен лише нативному плеєру Android; у браузері й на iOS заголовок
+           для відео не застосовується, а прямі m3u8 Ashdi/Moon віддають CORS *. */
+        if (stream.referer && isAndroid()) file.headers = { Referer: stream.referer };
         return file;
       }
 
-      function playDle(source, page, season, voice, episodes, index) {
+      function dleKey(src, page, season, voice, ep) {
+        return ['dle', src.id, page.url, season.season || 0, voice.name, ep.episode || ep.title].join('|');
+      }
+
+      /* Синхронний запуск готового потоку DLE + плейлист серій + префетч наступної. */
+      function launchDle(src, page, season, voice, episodes, index, stream) {
         var current = episodes[index];
-        if (!current) return;
-        var c = dleClient(source);
-        if (Lampa.Loading && Lampa.Loading.start) Lampa.Loading.start();
-        function stopLoad() {
-          if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
-        }
+        if (!current || !stream) return;
         function nameOf(ep) {
           return page.title + (season.season ? ' · S' + season.season : '') + (ep.episode ? ' — Серія ' + ep.episode : '') + ' · ' + voice.name;
         }
-        c.play(current, page.url).then(alive(function (stream) {
-          stopLoad();
-          if (stream.external) noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
-          var file = streamToFile(stream, nameOf(current));
-          var hash = timelineHash(page, season, current);
-          try {
-            if (hash && Lampa.Timeline && Lampa.Timeline.view) file.timeline = Lampa.Timeline.view(hash);
-          } catch (e) {}
-          var playlist = [];
-          var i;
-          if (episodes.length > 1) {
-            for (i = 0; i < episodes.length; i++) {
-              (function (ep, pos) {
-                if (pos === index) {
-                  playlist.push(file);
-                  return;
-                }
-                var cell = { title: nameOf(ep) };
-                try {
-                  var cellHash = timelineHash(page, season, ep);
-                  if (cellHash && Lampa.Timeline && Lampa.Timeline.view) cell.timeline = Lampa.Timeline.view(cellHash);
-                } catch (e3) {}
-                cell.url = function (call) {
-                  c.play(ep, page.url).then(function (next) {
-                    var f = streamToFile(next, cell.title);
-                    cell.url = f.url;
-                    if (f.quality) cell.quality = f.quality;
-                    if (f.subtitles) cell.subtitles = f.subtitles;
-                    if (f.headers) cell.headers = f.headers;
-                    call();
-                  }, function (err) {
-                    cell.url = '';
-                    noty(failText(err));
-                    call();
-                  });
-                };
-                playlist.push(cell);
-              })(episodes[i], i);
+        if (stream.external) noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
+        var file = streamToFile(stream, nameOf(current));
+        var tl = timelineView(timelineHash(page, season, current));
+        if (tl) file.timeline = tl;
+        var playlist = [];
+        var i;
+        if (episodes.length > 1) {
+          for (i = 0; i < episodes.length; i++) {
+            (function (ep, pos) {
+              if (pos === index) {
+                playlist.push(file);
+                return;
+              }
+              playlist.push(playlistCell(nameOf(ep), timelineHash(page, season, ep), dleKey(src, page, season, voice, ep), function () {
+                return dleClient(src).play(ep, page.url);
+              }));
+            })(episodes[i], i);
+          }
+        }
+        openPlayer(file, playlist);
+        var next = episodes[index + 1];
+        if (next) {
+          prefetch({
+            key: dleKey(src, page, season, voice, next),
+            resolve: function () {
+              return dleClient(src).play(next, page.url);
             }
-          }
-          try {
-            Lampa.Player.play(file);
-            if (playlist.length && Lampa.Player.playlist) Lampa.Player.playlist(playlist);
-          } catch (e2) {
-            noty('Не вдалося відкрити плеєр');
-            debug(e2);
-          }
-        }), alive(function (err) {
-          stopLoad();
-          noty(failText(err));
-        }));
+          });
+        }
       }
 
       /* ---------- Фільтр: вибір у Lampa.Select ---------- */
@@ -4521,6 +4678,7 @@
       this.destroy = function () {
         destroyed = true;
         token++;
+        prefetchQueue = [];
         clearImages();
         try { if (filter.destroy) filter.destroy(); } catch (e) {}
         try { files.destroy(); } catch (e2) {}
