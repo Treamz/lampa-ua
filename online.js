@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var UA = 'Mozilla/5.0';
   var TIMEOUT = 20000;
   var CACHE_TTL = 20 * 60 * 1000;
@@ -570,8 +570,8 @@
     return 'iframe';
   }
 
-  /* Через проксі Ashdi не відповідає (блокує адреси Cloudflare), тож тоді він останній. */
-  var PROXY_RANK = { Moon: 1, Fenix: 2, Ashdi: 3 };
+  /* Через вбудований проксі (український/болгарський IP) Ashdi відповідає, тож порядок той самий. */
+  var PROXY_RANK = { Ashdi: 1, Moon: 2, Fenix: 3 };
   var proxyMode = false;
   function playerRank(name) {
     return (proxyMode ? PROXY_RANK : PLAYER_RANK)[name] || 9;
@@ -2632,31 +2632,79 @@
   if (isNode()) module.exports = api;
 
   var ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-  var CSS = '<style id="uas-style">' +
-    '.uas-btn svg{width:1.2em;height:1.2em;fill:currentColor;margin-right:.4em;vertical-align:-.15em}' +
-    '.uas-online{background:#10140f}' +
-    '.uas-online__body{padding:1.2em 1.6em 2em}' +
-    '.uas-online__head{margin:0 0 1em}' +
-    '.uas-online__title{font-size:1.55em;font-weight:700;line-height:1.15}' +
-    '.uas-online__sub{margin-top:.35em;color:rgba(255,255,255,.62);font-size:.95em}' +
-    '.uas-online__row{display:flex;align-items:center;margin:0 0 .7em;padding:.7em;border-radius:.8em;background:rgba(255,255,255,.06)}' +
-    '.uas-online__row.focus{background:#fff;color:#14180f}' +
-    '.uas-online__row.focus .uas-online__meta{color:#3c4634}' +
-    '.uas-online__poster{width:3.2em;height:4.6em;object-fit:cover;border-radius:.45em;margin-right:.9em;background:#1c2418;flex-shrink:0}' +
-    '.uas-online__name{font-size:1.12em;font-weight:650}' +
-    '.uas-online__meta{margin-top:.2em;color:rgba(255,255,255,.55);font-size:.88em}' +
-    '.uas-online__badge{display:inline-block;margin-left:.45em;padding:.05em .4em;border:1px solid currentColor;border-radius:.3em;font-size:.78em}' +
-    '.uas-online__empty{padding:1.6em 0;color:rgba(255,255,255,.7);line-height:1.45}' +
-    '.uas-online__back,.uas-online__chip{display:inline-block;margin:0 .55em .7em 0;padding:.55em 1.1em;border-radius:1.2em;background:rgba(255,255,255,.1)}' +
-    '.uas-online__chip--on{background:rgba(255,255,255,.28)}' +
-    '.uas-online__back.focus,.uas-online__chip.focus{background:#fff;color:#14180f}' +
-    '.uas-online__grid{display:flex;flex-wrap:wrap;margin:.4em -.35em 0}' +
-    '.uas-online__ep{width:calc(20% - .7em);margin:0 .35em .8em;text-align:center}' +
-    '.uas-online__thumb{position:relative;padding-top:62%;border-radius:.7em;background:#1c2418 center/cover no-repeat}' +
-    '.uas-online__num{position:absolute;left:0;right:0;top:50%;margin-top:-.6em;font-size:1.35em;font-weight:800}' +
-    '.uas-online__ep.focus .uas-online__thumb{box-shadow:0 0 0 .18em #fff}' +
-    '.uas-online__ep-title{margin-top:.35em;font-size:.86em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-    '</style>';
+  /* Кнопка на картці — як штатна view--online: іконка currentColor + підпис. */
+  var BUTTON_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="1.5" y="3.5" width="21" height="17" rx="4" stroke="currentColor" stroke-width="2.2"/><path d="M9.5 8.2v7.6l6.3-3.8z" fill="currentColor"/></svg>';
+  /* Шаблони з тими ж класами, що й у штатного online_prestige, але під власними іменами,
+     щоб не перезаписати шаблони інших плагінів. */
+  var TPL = {
+    uas_prestige_full: '<div class="online-prestige online-prestige--full selector">' +
+      '<div class="online-prestige__img"><img alt=""><div class="online-prestige__loader"></div></div>' +
+      '<div class="online-prestige__body">' +
+      '<div class="online-prestige__head"><div class="online-prestige__title">{title}</div><div class="online-prestige__time">{time}</div></div>' +
+      '<div class="online-prestige__timeline"></div>' +
+      '<div class="online-prestige__footer"><div class="online-prestige__info">{info}</div><div class="online-prestige__quality">{quality}</div></div>' +
+      '</div></div>',
+    uas_prestige_watched: '<div class="online-prestige online-prestige-watched selector">' +
+      '<div class="online-prestige-watched__icon"><svg width="21" height="21" viewBox="0 0 21 21" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="10.5" cy="10.5" r="9" stroke="currentColor" stroke-width="3"/><path d="M14.8477 10.5628L8.20312 14.399L8.20313 6.72656L14.8477 10.5628Z" fill="currentColor"/></svg></div>' +
+      '<div class="online-prestige-watched__body"></div></div>',
+    uas_prestige_rate: '<div class="online-prestige-rate"><svg width="17" height="16" viewBox="0 0 17 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.39409 0.192139L10.99 5.30994L16.7882 6.20387L12.5475 10.4277L13.5819 15.9311L8.39409 13.2425L3.20626 15.9311L4.24065 10.4277L0 6.20387L5.79819 5.30994L8.39409 0.192139Z" fill="#fff"></path></svg><span>{rate}</span></div>',
+    uas_prestige_empty: '<div class="online-empty">' +
+      '<div class="online-empty__title">{title}</div>' +
+      '<div class="online-empty__time">{text}</div>' +
+      '<div class="online-empty__buttons"></div>' +
+      '<div class="online-empty__templates">' +
+      '<div class="online-empty-template"><div class="online-empty-template__ico"></div><div class="online-empty-template__body"></div></div>' +
+      '<div class="online-empty-template"><div class="online-empty-template__ico"></div><div class="online-empty-template__body"></div></div>' +
+      '<div class="online-empty-template"><div class="online-empty-template__ico"></div><div class="online-empty-template__body"></div></div>' +
+      '</div></div>'
+  };
+  /* Стилі карток online-prestige (як у штатному плагіні), обмежені контейнером .uas_online,
+     щоб не впливати на інші плагіни. «&» замінюється на .uas_online. */
+  var FLEX = 'display:-webkit-box;display:-webkit-flex;display:-ms-flexbox;display:flex;';
+  var CENTER = '-webkit-box-align:center;-webkit-align-items:center;-ms-flex-align:center;align-items:center;';
+  var CSS = ('<style id="uas_style">' +
+    '& .online-prestige{position:relative;border-radius:.3em;background-color:rgba(0,0,0,.3);' + FLEX + 'will-change:transform}' +
+    '& .online-prestige__body{padding:1.2em;line-height:1.3;-webkit-box-flex:1;-webkit-flex-grow:1;flex-grow:1;position:relative;min-width:0}' +
+    '& .online-prestige__img{position:relative;width:13em;-webkit-flex-shrink:0;flex-shrink:0;min-height:8.2em;border-radius:.3em;background-color:rgba(255,255,255,.04)}' +
+    '& .online-prestige__img>img{position:absolute;top:0;left:0;width:100%;height:100%;-o-object-fit:cover;object-fit:cover;border-radius:.3em;opacity:0;-webkit-transition:opacity .3s;transition:opacity .3s}' +
+    '& .online-prestige__img--loaded>img{opacity:1}' +
+    '& .online-prestige__viewed{position:absolute;top:1em;left:1em;background:rgba(0,0,0,.45);border-radius:100%;padding:.25em;font-size:.76em}' +
+    '& .online-prestige__viewed>svg{width:1.5em!important;height:1.5em!important}' +
+    '& .online-prestige__episode-number{position:absolute;top:0;left:0;right:0;bottom:0;' + FLEX + CENTER + '-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;font-size:2em;text-shadow:0 0 .4em rgba(0,0,0,.6)}' +
+    '& .online-prestige__loader{position:absolute;top:50%;left:50%;width:2em;height:2em;margin-left:-1em;margin-top:-1em;background:url(./img/loader.svg) no-repeat center center;background-size:contain}' +
+    '& .online-prestige__head,& .online-prestige__footer{' + FLEX + CENTER + '-webkit-box-pack:justify;-webkit-justify-content:space-between;justify-content:space-between}' +
+    '& .online-prestige__timeline{margin:.8em 0}' +
+    '& .online-prestige__timeline>.time-line{display:block!important}' +
+    '& .online-prestige__title{font-size:1.7em;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}' +
+    '& .online-prestige__time{padding-left:2em;white-space:nowrap}' +
+    '& .online-prestige__info{' + FLEX + CENTER + 'min-width:0}' +
+    '& .online-prestige__info>*{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}' +
+    '& .online-prestige__quality{padding-left:1em;white-space:nowrap}' +
+    '& .online-prestige .online-prestige-split{font-size:.8em;margin:0 1em;-webkit-flex-shrink:0;flex-shrink:0}' +
+    '& .online-prestige.focus::after{content:"";position:absolute;top:-.6em;left:-.6em;right:-.6em;bottom:-.6em;border-radius:.7em;border:solid .3em #fff;z-index:-1;pointer-events:none}' +
+    '& .online-prestige+.online-prestige{margin-top:1.5em}' +
+    '& .online-prestige-watched{padding:1em}' +
+    '& .online-prestige-watched__icon>svg{width:1.5em;height:1.5em}' +
+    '& .online-prestige-watched__body{padding-left:1em;padding-top:.1em;' + FLEX + '-webkit-flex-wrap:wrap;flex-wrap:wrap}' +
+    '& .online-prestige-watched__body>span+span::before{content:" ● ";vertical-align:top;display:inline-block;margin:0 .5em}' +
+    '& .online-prestige-rate{display:-webkit-inline-box;display:-webkit-inline-flex;display:inline-flex;' + CENTER + '}' +
+    '& .online-prestige-rate>svg{width:1.3em!important;height:1.3em!important}' +
+    '& .online-prestige-rate>span{font-weight:600;font-size:1.1em;padding-left:.7em}' +
+    '& .online-empty{line-height:1.4}' +
+    '& .online-empty__title{font-size:1.8em;margin-bottom:.3em}' +
+    '& .online-empty__time{font-size:1.2em;font-weight:300;margin-bottom:1.6em}' +
+    '& .online-empty__buttons{' + FLEX + '-webkit-flex-wrap:wrap;flex-wrap:wrap}' +
+    '& .online-empty__button{background:rgba(0,0,0,.3);font-size:1.2em;padding:.5em 1.2em;border-radius:.2em;margin:0 1em 2.4em 0}' +
+    '& .online-empty__button.focus{background:#fff;color:#000}' +
+    '& .online-empty__templates .online-empty-template:nth-child(2){opacity:.5}' +
+    '& .online-empty__templates .online-empty-template:nth-child(3){opacity:.2}' +
+    '& .online-empty-template{background-color:rgba(255,255,255,.3);padding:1em;' + FLEX + CENTER + 'border-radius:.3em}' +
+    '& .online-empty-template>*{background:rgba(0,0,0,.3);border-radius:.3em}' +
+    '& .online-empty-template__ico{width:4em;height:4em;margin-right:2.4em}' +
+    '& .online-empty-template__body{height:1.7em;width:70%}' +
+    '& .online-empty-template+.online-empty-template{margin-top:1em}' +
+    '@media screen and (max-width:480px){& .online-prestige__body{padding:.8em 1.2em}& .online-prestige__img{width:7em;min-height:6em}& .online-prestige__title{font-size:1.4em}}' +
+    '</style>').replace(/&/g, '.uas_online');
 
   function install() {
     if (!root || !root.Lampa || root.Lampa.ua_sources_booted) return;
@@ -2691,22 +2739,16 @@
       debug(text);
     }
 
-    /* Вбудований CORS-проксі: потрібен на iOS, у браузері, на Tizen/webOS —
-       там сайти без Access-Control-Allow-Origin блокуються. На Android іде напряму. */
+    /* Вбудований проксі потрібен на всіх платформах, і на Android теж: він знімає CORS
+       (iOS, браузер, Tizen/webOS) і дає український/болгарський IP, без якого UAKino,
+       Eneyida й Ashdi не віддають плеєр. Порожнє налаштування — вбудований проксі,
+       off або «-» — напряму, своя адреса — applyProxy. */
     var DEFAULT_PROXY = 'https://lampa-ua-proxy.treamz.me/';
-
-    function nativeApp() {
-      try {
-        if (Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('android')) return true;
-      } catch (e) {}
-      return false;
-    }
 
     function builtinProxy() {
       var p = String(setting('uas_proxy', '') || '').trim();
       if (p === 'off' || p === '-') return false;
-      if (p) return false;
-      return !nativeApp();
+      return !p;
     }
 
     /* Запит через вбудований проксі: заголовки, які браузер не дає ставити, ідуть як X-*. */
@@ -2985,7 +3027,7 @@
         },
         field: {
           name: 'Проксі запитів',
-          description: 'Порожньо — вбудований проксі на iOS і в браузері, на Android напряму. Свій проксі: адреса з {url}. Вимкнути проксі: off'
+          description: 'Порожньо — вбудований проксі на всіх пристроях (український IP: без нього UAKino, Eneyida й Ashdi не працюють). Свій проксі: адреса з {url}. Напряму без проксі: off'
         }
       });
     }
@@ -3005,22 +3047,30 @@
         if (!e || !e.object || !e.object.activity || !e.object.activity.render) return;
         var render = e.object.activity.render();
         if (!render || !render.find || render.find('.view--ua-sources').length) return;
-        var btn = $jq('<div class="full-start__button selector view--ua-sources uas-btn"></div>');
-        btn.append($jq(ICON));
+        var movie = e.data && e.data.movie ? e.data.movie : {};
+        var btn = $jq('<div class="full-start__button selector view--ua-sources uas_btn"></div>');
+        btn.attr('data-subtitle', 'Українські джерела ' + VERSION);
+        btn.append($jq(BUTTON_ICON));
         btn.append($jq('<span>Українські джерела</span>'));
         btn.on('hover:enter', function () {
-          var movie = e.data && e.data.movie ? e.data.movie : {};
           Lampa.Activity.push({
             url: '',
             title: 'Українські джерела',
             component: 'ua_sources',
+            /* search не передаємо: тоді кнопка пошуку у фільтрі — лише іконка, як у WTCH;
+               search_one/search_two Lampa.Filter бере для готових варіантів запиту. */
+            search_one: movie.title || movie.name || '',
+            search_two: movie.original_title || movie.original_name || '',
             movie: movie,
             page: 1
           });
         });
+        /* Поруч з іншими онлайн-кнопками, інакше одразу після торентів; чужі кнопки не чіпаємо. */
+        var online = render.find('.view--online').last();
         var torrent = render.find('.view--torrent').first();
         var buttons = render.find('.full-start-new__buttons, .full-start__buttons').first();
-        if (torrent.length) torrent.before(btn);
+        if (online.length) online.after(btn);
+        else if (torrent.length) torrent.after(btn);
         else if (buttons.length) buttons.append(btn);
         else return;
         try {
@@ -3031,25 +3081,240 @@
       }
     }
 
+    /* Порожній Explorer для дуже старих версій Lampa: та сама розмітка голови й списку. */
+    function createExplorer(object) {
+      if (typeof Lampa.Explorer === 'function') {
+        try {
+          return new Lampa.Explorer(object);
+        } catch (e) {
+          debug('explorer', e);
+        }
+      }
+      var html = $jq('<div class="uas_explorer"><div class="explorer__files"><div class="explorer__files-head"></div><div class="explorer__files-body"></div></div></div>');
+      return {
+        render: function () {
+          return html;
+        },
+        appendHead: function (el) {
+          html.find('.explorer__files-head').append(el);
+        },
+        appendFiles: function (el) {
+          html.find('.explorer__files-body').append(el);
+        },
+        destroy: function () {
+          html.remove();
+        }
+      };
+    }
+
+    /* Запасний фільтр, якщо Lampa.Filter немає: ті самі кнопки й той самий Lampa.Select. */
+    function createFilter(object) {
+      if (typeof Lampa.Filter === 'function') {
+        try {
+          return new Lampa.Filter(object);
+        } catch (e) {
+          debug('filter', e);
+        }
+      }
+      var line = $jq('<div class="uas_filter">' +
+        '<div class="simple-button simple-button--filter selector filter--search"><span>Пошук</span></div>' +
+        '<div class="simple-button simple-button--filter selector filter--sort"><span>Джерело</span><div class="hide"></div></div>' +
+        '<div class="simple-button simple-button--filter selector filter--filter"><span>Фільтр</span><div class="hide"></div></div>' +
+        '</div>');
+      var data = { sort: [], filter: [] };
+      var api = {
+        onSelect: function () {},
+        onBack: function () {},
+        onSearch: function () {},
+        set: function (type, items) {
+          data[type] = items;
+        },
+        chosen: function (type, list) {
+          line.find('.filter--' + type + ' > div').text(list.join(', ')).toggleClass('hide', !list.length);
+        },
+        render: function () {
+          return line;
+        },
+        show: function (title, type) {
+          var where = data[type] || [];
+          Lampa.Select.show({
+            title: title,
+            items: where,
+            onBack: function () {
+              api.onBack();
+            },
+            onSelect: function (a) {
+              if (a.items) {
+                Lampa.Select.show({
+                  title: a.title,
+                  items: a.items,
+                  onBack: function () {
+                    api.show(title, type);
+                  },
+                  onSelect: function (b) {
+                    api.onSelect(type, a, b);
+                  }
+                });
+              } else api.onSelect(type, a);
+            }
+          });
+        },
+        destroy: function () {
+          line.remove();
+        }
+      };
+      line.find('.filter--search').on('hover:enter', function () {
+        if (!Lampa.Input || !Lampa.Input.edit) return;
+        Lampa.Input.edit({ title: 'Пошук', value: object.search || object.search_one || '', free: true, nosave: true }, function (value) {
+          api.onSearch(value);
+        });
+      });
+      line.find('.filter--sort').on('hover:enter', function () {
+        api.show('Джерело', 'sort');
+      });
+      line.find('.filter--filter').on('hover:enter', function () {
+        api.show('Фільтр', 'filter');
+      });
+      return api;
+    }
+
+    function storeGet(key) {
+      var v;
+      try {
+        v = Lampa.Storage.get(key, '{}');
+      } catch (e) {
+        v = {};
+      }
+      if (typeof v === 'string') {
+        try {
+          v = JSON.parse(v || '{}');
+        } catch (e2) {
+          v = {};
+        }
+      }
+      return v && typeof v === 'object' ? v : {};
+    }
+
+    /* Зберігаємо не більше 300 карток: найстаріші (за ts) викидаємо. */
+    function storeSet(key, data) {
+      var keys = [];
+      var k;
+      for (k in data) if (data.hasOwnProperty(k)) keys.push(k);
+      if (keys.length > 300) {
+        keys.sort(function (a, b) {
+          return (data[a] && data[a].ts || 0) - (data[b] && data[b].ts || 0);
+        });
+        var i;
+        for (i = 0; i < keys.length - 300; i++) delete data[keys[i]];
+      }
+      try {
+        Lampa.Storage.set(key, data);
+      } catch (e) {}
+    }
+
+    function esc(s) {
+      return String(s === undefined || s === null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/\$/g, '&#36;').replace(/\{/g, '&#123;');
+    }
+
+    function fillTemplate(html, data) {
+      return html.replace(/\{(\w+)\}/g, function (m, k) {
+        return data && data[k] !== undefined && data[k] !== null ? String(data[k]) : '';
+      });
+    }
+
+    /* Шаблони реєструються в Lampa.Template (boot), запасний шлях — власна підстановка. */
+    function tpl(name, data) {
+      try {
+        if (Lampa.Template && Lampa.Template.get) {
+          var t = Lampa.Template.get(name, data || {});
+          if (t && t.length && t.jquery) return t;
+          if (typeof t === 'string' && t) return $jq(t);
+        }
+      } catch (e) {}
+      return $jq(fillTemplate(TPL[name], data || {}));
+    }
+
+    function sourceAvailable(source) {
+      if (!source || !enabled(source.id)) return false;
+      /* «Мертве» джерело оживає, якщо в налаштуваннях вказано дзеркало. */
+      return !(source.dead && !String(setting('uas_host_' + source.id, '') || '').trim());
+    }
+
+    function availableSources() {
+      var out = [];
+      var i;
+      for (i = 0; i < SOURCES.length; i++) if (sourceAvailable(SOURCES[i])) out.push(SOURCES[i]);
+      return out;
+    }
+
+    function bestScore(list) {
+      var best = 0;
+      var i;
+      for (i = 0; i < list.length; i++) {
+        var s = list[i].score === undefined ? 100 : Number(list[i].score) || 0;
+        if (s > best) best = s;
+      }
+      return best;
+    }
+
+    function secondsToTime(sec) {
+      sec = Math.round(Number(sec) || 0);
+      if (sec <= 0) return '';
+      try {
+        if (Lampa.Utils && Lampa.Utils.secondsToTime) return Lampa.Utils.secondsToTime(sec, true);
+      } catch (e) {}
+      var h = Math.floor(sec / 3600);
+      var m = Math.floor(sec % 3600 / 60);
+      var s = sec % 60;
+      return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function tmdbImage(path, size) {
+      if (!path) return '';
+      try {
+        if (Lampa.TMDB && Lampa.TMDB.image) return Lampa.TMDB.image('t/p/' + (size || 'w300') + path);
+      } catch (e) {}
+      return 'https://image.tmdb.org/t/p/' + (size || 'w300') + path;
+    }
+
     function SourcesComponent(object) {
-      var scroll = new Lampa.Scroll({ mask: true, over: true, step: 250 });
-      var html = $jq('<div class="uas-online"></div>');
-      var body = $jq('<div class="uas-online__body"></div>');
-      var movie = object.movie || {};
       var self = this;
+      var movie = object.movie || {};
+      var scroll = new Lampa.Scroll({ mask: true, over: true });
+      var files = createExplorer(object);
+      var filter = createFilter(object);
       var destroyed = false;
       var last = null;
-      var stack = [];
+      var images = [];
       var queries = movieQueries(movie);
       var year = movieYear(movie);
       var title = movieTitle(movie);
       var serial = movieSerial(movie);
       var manual = false;
       var tmdbJob = null;
+      var movieKey = String(movie.source || 'tmdb') + ':' + String(movie.id || title);
+      var source = null;
+      var found = {};
+      var foundInfo = {};
+      var token = 0;
+      /* Поточний стан списку: results/resultIdx; AnimeON — voices/voiceIdx/page;
+         DLE — dle (сторінка), seasonIdx, voiceIdx, offset. */
+      var view = {};
+      var entries = [];
+      var tmdbSeasons = {};
 
       function alive(fn) {
         return function (v) {
           if (!destroyed) fn(v);
+        };
+      }
+
+      /* Колбек лише для актуального запиту: зміна джерела/фільтра скасовує старі. */
+      function current(t, fn) {
+        return function (v) {
+          if (!destroyed && t === token) fn(v);
         };
       }
 
@@ -3059,200 +3324,857 @@
         return msg;
       }
 
-      function paint(view) {
-        body.empty();
-        last = null;
-        var head = $jq('<div class="uas-online__head"></div>');
-        head.append($jq('<div class="uas-online__title"></div>').text(view.heading || 'Українські джерела'));
-        if (view.sub) head.append($jq('<div class="uas-online__sub"></div>').text(view.sub));
-        body.append(head);
-        if (stack.length > 1) {
-          var back = $jq('<div class="uas-online__back selector">Назад</div>');
-          back.on('hover:enter', onBack);
-          body.append(back);
-          last = back[0];
-        }
-        if (view.chips && view.chips.length) {
-          var chips = $jq('<div class="uas-online__chips"></div>');
-          var c;
-          for (c = 0; c < view.chips.length; c++) chips.append(view.chips[c]);
-          body.append(chips);
-        }
-        if (view.loading) {
-          body.append($jq('<div class="uas-online__empty"></div>').text(view.loading));
-        } else if (view.error) {
-          body.append($jq('<div class="uas-online__empty"></div>').text(view.error));
-        } else if (view.grid) {
-          var grid = $jq('<div class="uas-online__grid"></div>');
-          var g;
-          for (g = 0; g < view.grid.length; g++) grid.append(view.grid[g]);
-          body.append(grid);
-          if (!last) last = grid.find('.selector')[0] || null;
-        } else if (view.rows) {
-          var r;
-          for (r = 0; r < view.rows.length; r++) body.append(view.rows[r]);
-          if (!last) last = body.find('.uas-online__row')[0] || null;
-        } else if (!view.loading) {
-          body.append($jq('<div class="uas-online__empty"></div>').text(view.empty || 'Тут порожньо'));
-        }
-        if (self.activity && self.activity.loader) self.activity.loader(false);
-        if (self.activity && self.activity.toggle) self.activity.toggle();
+      /* ---------- Збережений вибір і історія для цієї картки ---------- */
+
+      function choice() {
+        return storeGet('uas_choice')[movieKey] || {};
       }
 
-      function row(name, meta, poster, onEnter) {
-        var el = $jq('<div class="uas-online__row selector"></div>');
-        if (poster) el.append($jq('<img class="uas-online__poster" alt="">').attr('src', poster));
-        var text = $jq('<div></div>');
-        text.append($jq('<div class="uas-online__name"></div>').text(name));
-        if (meta) text.append($jq('<div class="uas-online__meta"></div>').text(meta));
-        el.append(text);
-        el.on('hover:enter', onEnter);
-        return el;
+      function saveChoice(patch) {
+        var all = storeGet('uas_choice');
+        var c = all[movieKey] || {};
+        var k;
+        for (k in patch) if (patch.hasOwnProperty(k)) c[k] = patch[k];
+        c.ts = Date.now();
+        all[movieKey] = c;
+        storeSet('uas_choice', all);
       }
 
-      function showSources() {
-        var rows = [];
+      function sourceChoice() {
+        var by = choice().by || {};
+        return source && by[source.id] ? by[source.id] : {};
+      }
+
+      function saveSourceChoice(patch) {
+        if (!source) return;
+        var by = choice().by || {};
+        var s = by[source.id] || {};
+        var k;
+        for (k in patch) if (patch.hasOwnProperty(k)) s[k] = patch[k];
+        by[source.id] = s;
+        saveChoice({ by: by });
+      }
+
+      function watched() {
+        return storeGet('uas_watched')[movieKey] || null;
+      }
+
+      function setWatched(w) {
+        var all = storeGet('uas_watched');
+        w.ts = Date.now();
+        all[movieKey] = w;
+        storeSet('uas_watched', all);
+        updateWatched();
+      }
+
+      /* ---------- Каркас: Explorer, фільтр, прокрутка ---------- */
+
+      function closeSelect() {
+        try {
+          if ($jq('body').hasClass('selectbox--open') && Lampa.Select && Lampa.Select.close) Lampa.Select.close();
+        } catch (e) {}
+      }
+
+      function clearImages() {
         var i;
-        for (i = 0; i < SOURCES.length; i++) {
-          (function (source) {
-            var on = enabled(source.id);
-            /* «Мертве» джерело оживає, якщо в налаштуваннях вказано дзеркало. */
-            var dead = source.dead && !String(setting('uas_host_' + source.id, '') || '').trim();
-            var meta = dead ? 'Недоступно' : (on ? source.descr : 'Вимкнено в налаштуваннях');
-            rows.push(row(source.name, meta, '', function () {
-              if (dead) {
-                noty(source.name + ': сайт недоступний');
-                stack.push({
-                  id: 'dead',
-                  paint: function () {
-                    paint({
-                      heading: source.name,
-                      sub: 'Недоступно',
-                      error: source.name + ' зараз не відповідає. Якщо знаєте робоче дзеркало, вкажіть його в налаштуваннях: Українські джерела → Адреса ' + source.name + '.'
-                    });
-                  }
-                });
-                stack[stack.length - 1].paint();
-                return;
-              }
-              if (!on) {
-                noty('Увімкніть ' + source.name + ' у налаштуваннях');
-                return;
-              }
-              openResults(source);
-            }));
-          })(SOURCES[i]);
+        for (i = 0; i < images.length; i++) {
+          images[i].onerror = function () {};
+          images[i].onload = function () {};
+          images[i].src = '';
         }
-        stack = [{
-          id: 'sources',
-          paint: function () {
-            paint({
-              heading: 'Українські джерела',
-              sub: title ? title + (year ? ' · ' + year : '') : 'Оберіть джерело',
-              rows: rows
-            });
-          }
-        }];
-        stack[0].paint();
+        images = [];
       }
 
-      function openResults(source) {
-        var view = {
-          id: 'results',
-          paint: function () {
-            paint({
-              heading: source.name,
-              sub: title ? 'Шукаю «' + (queries[0] || title) + '»' : 'Немає назви для пошуку',
-              loading: queries.length ? 'Шукаю…' : '' ,
-              error: queries.length ? '' : 'У картки немає назви. Відкрийте фільм з назвою.'
-            });
-          }
-        };
-        stack.push(view);
-        view.paint();
-        if (!queries.length) return;
-        var isDle = source.engine === 'dle';
-        var titlesJob = manual ? Promise.resolve(null) : (tmdbJob || (tmdbJob = tmdbTitles(movie).then(function (extra) {
-          queries = mergeQueries(extra, queries);
-          return extra;
-        })));
-        var job = titlesJob.then(function () {
-          return isDle ? dleClient(source).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual }) : searchAll(client(), queries, year);
+      function reset() {
+        last = null;
+        entries = [];
+        clearImages();
+        if (scroll.clear) scroll.clear();
+        else scroll.body().empty();
+      }
+
+      function loading(status) {
+        if (!self.activity) return;
+        if (status) {
+          if (self.activity.loader) self.activity.loader(true);
+          return;
+        }
+        if (self.activity.loader) self.activity.loader(false);
+        if (self.activity.toggle) self.activity.toggle();
+      }
+
+      function bindFocus(el) {
+        el.on('hover:focus', function (e) {
+          last = e && e.target ? e.target : el[0];
+          try {
+            scroll.update($jq(last), true);
+          } catch (err) {}
         });
-        job.then(alive(function (list) {
-          if (!list.length) {
-            var tried = queries.slice(0, 4).join('», «');
-            view.paint = function () {
-              paint({
-                heading: source.name,
-                sub: queries[0] || title,
-                error: 'Нічого не знайдено за запитами «' + (tried || title) + '»' + (source.anime ? '. ' + source.name + ' — це лише аніме.' : ''),
-                chips: [searchChip(source)]
+      }
+
+      function sourceSubtitle(src) {
+        var info = foundInfo[src.id];
+        if (!info) return src.descr;
+        if (info.error) return 'Помилка: ' + info.error;
+        if (!info.count) return 'Нічого не знайдено';
+        return 'Знайдено: ' + info.count;
+      }
+
+      function refreshSort() {
+        var list = availableSources();
+        var items = [];
+        var i;
+        for (i = 0; i < list.length; i++) {
+          items.push({
+            title: list[i].name,
+            subtitle: sourceSubtitle(list[i]),
+            source: list[i].id,
+            selected: !!(source && source.id === list[i].id)
+          });
+        }
+        filter.set('sort', items);
+        filter.chosen('sort', [source ? source.name : 'пошук…']);
+      }
+
+      function group(stype, groupTitle, labels, index) {
+        var items = [];
+        var i;
+        for (i = 0; i < labels.length; i++) items.push({ title: labels[i], selected: i === index, index: i });
+        return { title: groupTitle, subtitle: labels[index] || '', stype: stype, items: items };
+      }
+
+      function resultLabel(item) {
+        var parts = [item.title, item.year];
+        if (item.season) parts.push(item.season + ' сезон');
+        if (!item.season && item.type) parts.push(TYPE_LABEL[item.type] || item.type);
+        return parts.filter(Boolean).join(' · ');
+      }
+
+      function rangeLabels(total, firstOf, lastOf) {
+        var labels = [];
+        var pages = Math.ceil(total / 100);
+        var p;
+        for (p = 0; p < pages; p++) labels.push(firstOf(p) + '–' + lastOf(p));
+        return labels;
+      }
+
+      function seasonLabel(season) {
+        return season.season ? season.season + ' сезон' : 'Інші плеєри';
+      }
+
+      function isFilmSeason(season) {
+        var i;
+        if (!season || !season.voices.length) return false;
+        for (i = 0; i < season.voices.length; i++) {
+          var eps = season.voices[i].episodes;
+          if (eps.length !== 1 || eps[0].episode) return false;
+        }
+        return true;
+      }
+
+      /* Кнопка «Фільтр»: результат пошуку, сезон, озвучка, сторінка серій, інший запит. */
+      function updateFilter() {
+        var items = [];
+        var chosen = [];
+        if (view.results && view.results.length > 1) {
+          var labels = [];
+          var r;
+          for (r = 0; r < view.results.length; r++) labels.push(resultLabel(view.results[r]));
+          items.push(group('result', 'Результат пошуку', labels, view.resultIdx));
+        }
+        if (view.dle) {
+          var tree = view.dle.tree;
+          var season = tree[view.seasonIdx] || tree[0];
+          var film = isFilmSeason(season);
+          if (tree.length > 1) {
+            var sl = [];
+            var s;
+            for (s = 0; s < tree.length; s++) sl.push(seasonLabel(tree[s]));
+            items.push(group('season', 'Сезон', sl, view.seasonIdx));
+          }
+          if (season && season.season && !film) chosen.push('Сезон: ' + season.season);
+          if (season && !film) {
+            var vl = [];
+            var v;
+            for (v = 0; v < season.voices.length; v++) vl.push(season.voices[v].name + ' · ' + season.voices[v].episodes.length + ' сер.');
+            if (season.voices.length > 1) items.push(group('voice', 'Озвучка', vl, view.voiceIdx));
+            var voice = season.voices[view.voiceIdx] || season.voices[0];
+            if (voice) {
+              chosen.push(voice.name);
+              if (voice.episodes.length > 100) {
+                var eps = voice.episodes;
+                var pl = rangeLabels(eps.length, function (p) {
+                  return eps[p * 100].episode || p * 100 + 1;
+                }, function (p) {
+                  var e = eps[Math.min(eps.length, (p + 1) * 100) - 1];
+                  return e.episode || Math.min(eps.length, (p + 1) * 100);
+                });
+                items.push(group('page', 'Серії', pl, Math.floor(view.offset / 100)));
+                chosen.push(pl[Math.floor(view.offset / 100)]);
+              }
+            }
+          }
+        } else if (view.voices && view.voices.length) {
+          var al = [];
+          var a;
+          for (a = 0; a < view.voices.length; a++) al.push(voiceLabel(view.voices[a]));
+          if (view.voices.length > 1) items.push(group('voice', 'Озвучка', al, view.voiceIdx));
+          if (!view.film) chosen.push(al[view.voiceIdx] || al[0]);
+          if (view.total > 100) {
+            var total = view.total;
+            var ranges = rangeLabels(total, function (p) {
+              return p * 100 + 1;
+            }, function (p) {
+              return Math.min(total, (p + 1) * 100);
+            });
+            items.push(group('page', 'Серії', ranges, view.page || 0));
+            chosen.push(ranges[view.page || 0]);
+          }
+        }
+        items.push({ title: 'Інший запит', subtitle: manual ? queries[0] : '', stype: 'query' });
+        filter.set('filter', items);
+        filter.chosen('filter', chosen.length ? [chosen.join(' · ')] : []);
+        refreshSort();
+      }
+
+      /* ---------- Порожньо / помилка: заглушка в стилі online-empty ---------- */
+
+      function showEmpty(head, text, buttons) {
+        reset();
+        var html = tpl('uas_prestige_empty', { title: esc(head), text: esc(text) });
+        var box = html.find('.online-empty__buttons');
+        var i;
+        for (i = 0; i < buttons.length; i++) {
+          (function (kind) {
+            var b = $jq('<div class="online-empty__button selector"></div>');
+            if (kind === 'query') {
+              b.text('Інший запит');
+              b.on('hover:enter', askQuery);
+            } else {
+              b.text('Змінити джерело');
+              b.on('hover:enter', function () {
+                refreshSort();
+                filter.show('Джерело', 'sort');
               });
-            };
-            view.paint();
+            }
+            bindFocus(b);
+            box.append(b);
+          })(buttons[i]);
+        }
+        if (!buttons.length) box.remove();
+        scroll.append(html);
+        last = box.find('.selector')[0] || null;
+        updateFilter();
+        loading(false);
+      }
+
+      function showError(err, extra) {
+        showEmpty((source ? source.name + ': ' : '') + 'помилка', failText(err) + (extra || ''), ['source', 'query']);
+      }
+
+      function showNotFound() {
+        var tried = queries.slice(0, 4).join('», «');
+        showEmpty('Нічого не знайдено', source.name + ': нічого за запитами «' + (tried || title) + '».' + (source.anime ? ' ' + source.name + ' — це лише аніме.' : '') + ' Оберіть інше джерело або змініть запит.', ['source', 'query']);
+      }
+
+      /* ---------- Пошук ---------- */
+
+      function titlesReady() {
+        if (manual) return Promise.resolve();
+        if (!tmdbJob) {
+          tmdbJob = tmdbTitles(movie).then(function (extra) {
+            if (!manual) queries = mergeQueries(extra, queries);
+          });
+        }
+        return tmdbJob;
+      }
+
+      function searchSource(src) {
+        if (found[src.id]) return found[src.id];
+        var p = titlesReady().then(function () {
+          if (!queries.length) return [];
+          if (src.engine === 'dle') return dleClient(src).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual });
+          return searchAll(client(), queries, year);
+        });
+        found[src.id] = p;
+        p.then(function (list) {
+          if (found[src.id] !== p) return;
+          foundInfo[src.id] = { count: list.length };
+          if (!destroyed) refreshSort();
+        }, function (err) {
+          if (found[src.id] !== p) return;
+          delete found[src.id];
+          foundInfo[src.id] = { error: failText(err) };
+          if (!destroyed) refreshSort();
+        });
+        return p;
+      }
+
+      function relevant(list) {
+        if (!list || !list.length) return false;
+        return manual || bestScore(list) >= 50;
+      }
+
+      /* Джерело за замовчуванням: останнє вибране для картки, інакше перше,
+         де щось знайдено (пошук іде в усіх паралельно, вибір — за порядком). */
+      function begin() {
+        var list = availableSources();
+        if (!list.length) {
+          showEmpty('Усі джерела вимкнено', 'Увімкніть хоча б одне джерело в налаштуваннях: Українські джерела.', []);
+          return;
+        }
+        if (!queries.length) {
+          showEmpty('Немає назви для пошуку', 'У картки немає назви. Введіть запит вручну.', ['query']);
+          return;
+        }
+        var saved = choice().source;
+        var i;
+        for (i = 0; i < list.length; i++) {
+          if (list[i].id === saved) {
+            openSource(list[i]);
             return;
           }
-          view.paint = function () {
-            var rows = [];
-            var i;
-            for (i = 0; i < list.length; i++) {
-              (function (item) {
-                var meta;
-                if (isDle) {
-                  meta = [item.original, item.year, TYPE_LABEL[item.type] || (source.anime ? 'аніме' : ''), item.season ? item.season + ' сезон' : '', item.soon ? 'анонс' : ''].filter(Boolean).join(' · ');
-                } else {
-                  meta = [item.original, item.year, item.type, item.status === 'anons' ? 'анонс' : ''].filter(Boolean).join(' · ');
-                }
-                rows.push(row(item.title, meta, item.poster, function () {
-                  if (isDle) openDleTitle(source, item);
-                  else openVoices(source, item);
-                }));
-              })(list[i]);
+        }
+        autoPick(list);
+      }
+
+      function autoPick(list) {
+        var t = ++token;
+        source = null;
+        view = {};
+        reset();
+        loading(true);
+        updateFilter();
+        var i;
+        for (i = 0; i < list.length; i++) searchSource(list[i]).then(function () {}, function () {});
+        var fallback = null;
+        function step(i) {
+          if (i >= list.length) {
+            if (fallback) {
+              source = fallback.source;
+              showResults(fallback.list, t);
+              return;
             }
-            paint({
-              heading: source.name,
-              sub: 'Знайдено: ' + list.length,
-              rows: rows,
-              chips: [searchChip(source)]
-            });
-          };
-          view.paint();
-        }), alive(function (err) {
-          view.paint = function () {
-            paint({
-              heading: source.name,
-              error: failText(err),
-              chips: [searchChip(source)]
-            });
-          };
-          view.paint();
-          noty(failText(err));
+            source = list[0];
+            var errs = 0;
+            var k;
+            for (k = 0; k < list.length; k++) if (foundInfo[list[k].id] && foundInfo[list[k].id].error) errs++;
+            showEmpty('Нічого не знайдено', errs === list.length ? 'Жодне джерело не відповіло. Перевірте з\'єднання або проксі в налаштуваннях.' : 'Жодне джерело не знайшло «' + (queries[0] || title) + '». Спробуйте інший запит.', ['query', 'source']);
+            return;
+          }
+          searchSource(list[i]).then(current(t, function (res) {
+            if (relevant(res)) {
+              source = list[i];
+              showResults(res, t);
+              return;
+            }
+            if (res.length && !fallback) fallback = { source: list[i], list: res };
+            step(i + 1);
+          }), current(t, function () {
+            step(i + 1);
+          }));
+        }
+        step(0);
+      }
+
+      function openSource(src) {
+        source = src;
+        var t = ++token;
+        view = {};
+        reset();
+        loading(true);
+        updateFilter();
+        searchSource(src).then(current(t, function (list) {
+          if (!list.length) {
+            showNotFound();
+            return;
+          }
+          showResults(list, t);
+        }), current(t, function (err) {
+          showError(err);
         }));
       }
 
-      function searchChip(source) {
-        var chip = $jq('<div class="uas-online__chip selector">Інший запит</div>');
-        chip.on('hover:enter', function () {
-          if (!Lampa.Input || !Lampa.Input.edit) return;
-          Lampa.Input.edit({
-            title: 'Пошук',
-            value: queries[0] || title || '',
-            free: true,
-            nosave: true
-          }, function (value) {
-            var q = String(value || '').trim();
-            if (q.length < 2) return;
-            queries = [q];
-            year = '';
-            manual = true;
-            stack.pop();
-            openResults(source);
-          });
-        });
-        return chip;
+      function changeSource(id) {
+        var list = availableSources();
+        var i;
+        for (i = 0; i < list.length; i++) {
+          if (list[i].id === id) {
+            saveChoice({ source: id });
+            openSource(list[i]);
+            return true;
+          }
+        }
+        return false;
       }
 
+      function itemKey(item) {
+        return String(item.url || item.id || item.title);
+      }
+
+      function showResults(list, t) {
+        var saved = sourceChoice().result;
+        var idx = -1;
+        var i;
+        if (saved) for (i = 0; i < list.length; i++) if (itemKey(list[i]) === saved) idx = i;
+        if (idx < 0) {
+          var best = bestScore(list);
+          for (i = 0; i < list.length; i++) {
+            var s = list[i].score === undefined ? 100 : list[i].score;
+            if (s === best) {
+              idx = i;
+              break;
+            }
+          }
+        }
+        view = { results: list, resultIdx: idx < 0 ? 0 : idx };
+        openItem(t);
+      }
+
+      function openItem(t) {
+        var item = view.results[view.resultIdx];
+        loading(true);
+        if (source.engine === 'dle') loadDle(item, t);
+        else loadAnimeon(item, t);
+      }
+
+      function askQuery() {
+        if (!Lampa.Input || !Lampa.Input.edit) return;
+        Lampa.Input.edit({
+          title: 'Пошук',
+          value: queries[0] || title || '',
+          free: true,
+          nosave: true
+        }, function (value) {
+          runQuery(value);
+          self.start();
+        });
+      }
+
+      function runQuery(value) {
+        var q = String(value || '').trim();
+        if (q.length < 2 || (manual && q === queries[0])) return;
+        queries = [q];
+        year = '';
+        manual = true;
+        found = {};
+        foundInfo = {};
+        if (source) openSource(source);
+        else autoPick(availableSources());
+      }
+
+      /* ---------- AnimeON: озвучки → серії ---------- */
+
+      function animeonHash(item, ep) {
+        var base = item.original || item.title;
+        try {
+          return Lampa.Utils && Lampa.Utils.hash ? Lampa.Utils.hash([1, '', ep.episode, base].join('')) : '';
+        } catch (e) {
+          return '';
+        }
+      }
+
+      function animeonFilm(item) {
+        return /movie|film|фільм/i.test(String(item.type || '')) || (Number(item.episodes) === 1 && serial !== true);
+      }
+
+      function indexByName(list, name) {
+        var i;
+        if (name) for (i = 0; i < list.length; i++) if (list[i].name === name) return i;
+        return 0;
+      }
+
+      function loadAnimeon(item, t) {
+        client().translations(item.id).then(current(t, function (voices) {
+          view.voices = voices;
+          if (!voices.length) {
+            showEmpty(item.title, 'Озвучок не знайдено.', ['source', 'query']);
+            return;
+          }
+          var c = sourceChoice();
+          view.voiceIdx = indexByName(voices, c.voice);
+          view.film = animeonFilm(item);
+          var w = watched();
+          view.page = 0;
+          if (w && w.source === source.id && w.episode && w.voice === voices[view.voiceIdx].name) view.page = Math.floor((Number(w.episode) - 1) / 100);
+          if (view.film) drawAnimeonFilm(item);
+          else loadAnimeonPage(item, t);
+        }), current(t, function (err) {
+          showError(err);
+        }));
+      }
+
+      function maxEpisodes(voice) {
+        var n = 0;
+        var p;
+        for (p = 0; p < voice.players.length; p++) n = Math.max(n, voice.players[p].episodesCount || 0);
+        return n;
+      }
+
+      /* Фільм: одна картка на кожну озвучку, серію беремо при натисканні. */
+      function drawAnimeonFilm(item) {
+        var list = [];
+        var i;
+        for (i = 0; i < view.voices.length; i++) {
+          (function (voice) {
+            var player = bestListPlayer(voice.players);
+            list.push({
+              title: item.title || title,
+              number: 0,
+              season: 0,
+              episode: 0,
+              voice: voice.name,
+              image: movie.backdrop_path ? tmdbImage(movie.backdrop_path) : item.poster,
+              time: movie.runtime ? secondsToTime(movie.runtime * 60) : '',
+              info: [voiceLabel(voice), player.name],
+              hash: animeonHash(item, { episode: 1 }),
+              play: function () {
+                if (Lampa.Loading && Lampa.Loading.start) Lampa.Loading.start();
+                client().episodes(item.id, player.id, voice.id, 0, 100).then(alive(function (page) {
+                  if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
+                  if (!page.episodes.length) {
+                    noty('Відео не знайдено');
+                    return;
+                  }
+                  playEpisode(item, voice, player, page.episodes, 0);
+                }), alive(function (err) {
+                  if (Lampa.Loading && Lampa.Loading.stop) Lampa.Loading.stop();
+                  noty(failText(err));
+                }));
+              }
+            });
+          })(view.voices[i]);
+        }
+        updateFilter();
+        draw(list);
+      }
+
+      function loadAnimeonPage(item, t) {
+        var voice = view.voices[view.voiceIdx] || view.voices[0];
+        var player = bestListPlayer(voice.players);
+        var known = maxEpisodes(voice);
+        var skip = (view.page || 0) * 100;
+        if (known && skip >= known) {
+          view.page = 0;
+          skip = 0;
+        }
+        loading(true);
+        client().episodes(item.id, player.id, voice.id, skip, 100).then(current(t, function (page) {
+          var eps = page.episodes;
+          view.total = page.total || known || eps.length;
+          if (!eps.length) {
+            updateFilter();
+            showEmpty(item.title, 'Серій не знайдено для озвучки «' + voice.name + '».', ['source', 'query']);
+            return;
+          }
+          var list = [];
+          var i;
+          for (i = 0; i < eps.length; i++) {
+            (function (ep, index) {
+              var n = ep.episode || (skip + index + 1);
+              list.push({
+                title: 'Серія ' + n,
+                number: n,
+                season: 0,
+                episode: n,
+                voice: voice.name,
+                image: ep.poster || '',
+                info: [voiceLabel(voice), player.name],
+                hash: animeonHash(item, ep),
+                play: function () {
+                  playEpisode(item, voice, player, eps, index);
+                }
+              });
+            })(eps[i], i);
+          }
+          updateFilter();
+          draw(list);
+        }), current(t, function (err) {
+          showError(err);
+        }));
+      }
+
+      /* ---------- DLE: сторінка → сезони → озвучки → серії ---------- */
+
+      function loadDle(item, t) {
+        dleClient(source).title(item.url).then(current(t, function (page) {
+          if (!page.poster) page.poster = item.poster;
+          if (!page.title) page.title = item.title;
+          if (!page.tree || !page.tree.length) {
+            showEmpty(page.title, 'На сторінці не знайдено плеєрів.', ['source', 'query']);
+            return;
+          }
+          var c = sourceChoice();
+          var w = watched();
+          var wantSeason = c.season;
+          if (w && w.source === source.id && w.season) wantSeason = w.season;
+          view.dle = page;
+          view.seasonIdx = 0;
+          var s;
+          for (s = 0; s < page.tree.length; s++) if (wantSeason !== undefined && page.tree[s].season === wantSeason) view.seasonIdx = s;
+          var season = page.tree[view.seasonIdx];
+          view.voiceIdx = indexByName(season.voices, c.voice);
+          view.offset = 0;
+          if (w && w.source === source.id && w.episode && season.voices[view.voiceIdx] && season.voices[view.voiceIdx].name === w.voice) {
+            var eps = season.voices[view.voiceIdx].episodes;
+            var e;
+            for (e = 0; e < eps.length; e++) if (Number(eps[e].episode) === Number(w.episode)) view.offset = Math.floor(e / 100) * 100;
+          }
+          drawDle(t);
+        }), current(t, function (err) {
+          showError(err, err && err.geo && source.login ? ' Для UAFlix можна вказати cookie входу в налаштуваннях.' : '');
+        }));
+      }
+
+      /* Назви, тривалість і кадри серій з TMDB — лише для серіалів TMDB зі справжніми сезонами. */
+      function tmdbSeason(num) {
+        return new Promise(function (resolve) {
+          if (!num || serial !== true || source.anime || typeof movie.id !== 'number') return resolve(null);
+          if (movie.source && movie.source !== 'tmdb' && movie.source !== 'cub') return resolve(null);
+          if (tmdbSeasons.hasOwnProperty(num)) return resolve(tmdbSeasons[num]);
+          var api = Lampa.Api && Lampa.Api.sources && Lampa.Api.sources.tmdb;
+          if (!api || !api.get) return resolve(null);
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            resolve(null);
+          }, 6000);
+          function finish(map) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            tmdbSeasons[num] = map;
+            resolve(map);
+          }
+          try {
+            api.get('tv/' + movie.id + '/season/' + num, {}, function (data) {
+              var map = {};
+              var list = data && data.episodes ? data.episodes : [];
+              var i;
+              for (i = 0; i < list.length; i++) map[list[i].episode_number] = list[i];
+              finish(map);
+            }, function () {
+              finish(null);
+            });
+          } catch (e) {
+            finish(null);
+          }
+        });
+      }
+
+      function drawDle(t) {
+        var page = view.dle;
+        var season = page.tree[view.seasonIdx] || page.tree[0];
+        updateFilter();
+        if (isFilmSeason(season)) {
+          var films = [];
+          var f;
+          for (f = 0; f < season.voices.length; f++) {
+            (function (voice) {
+              films.push({
+                title: page.title || title,
+                number: 0,
+                season: 0,
+                episode: 0,
+                voice: voice.name,
+                image: movie.backdrop_path ? tmdbImage(movie.backdrop_path) : page.poster,
+                time: movie.runtime ? secondsToTime(movie.runtime * 60) : '',
+                info: [voice.name, voice.players.join(', ')],
+                quality: page.year || '',
+                hash: timelineHash(page, season, voice.episodes[0]),
+                play: function () {
+                  playDle(source, page, season, voice, voice.episodes, 0);
+                }
+              });
+            })(season.voices[f]);
+          }
+          draw(films);
+          return;
+        }
+        var voice = season.voices[view.voiceIdx] || season.voices[0];
+        var offset = view.offset || 0;
+        var slice = voice.episodes.slice(offset, offset + 100);
+        loading(true);
+        tmdbSeason(season.season).then(current(t, function (map) {
+          var list = [];
+          var i;
+          for (i = 0; i < slice.length; i++) {
+            (function (ep, index) {
+              var te = map && ep.episode ? map[ep.episode] : null;
+              var n = ep.episode || index + 1;
+              list.push({
+                title: te && te.name ? te.name : ep.title,
+                number: n,
+                season: season.season || 0,
+                episode: ep.episode || 0,
+                voice: voice.name,
+                image: ep.poster || (te && te.still_path ? tmdbImage(te.still_path) : ''),
+                time: te && te.runtime ? secondsToTime(te.runtime * 60) : '',
+                rate: te && te.vote_average ? parseFloat(te.vote_average).toFixed(1) : '',
+                info: [voice.name, voice.players.join(', ')],
+                hash: timelineHash(page, season, ep),
+                play: function () {
+                  playDle(source, page, season, voice, voice.episodes, index);
+                }
+              });
+            })(slice[i], offset + i);
+          }
+          draw(list);
+        }));
+      }
+
+      /* ---------- Відрисовка карток online-prestige ---------- */
+
+      function timelineView(hash) {
+        if (!hash || !Lampa.Timeline || !Lampa.Timeline.view) return null;
+        try {
+          return Lampa.Timeline.view(hash);
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function viewedIcon() {
+        try {
+          if (Lampa.Template && Lampa.Template.get) {
+            var s = Lampa.Template.get('icon_viewed', {}, true);
+            if (typeof s === 'string' && s) return s;
+          }
+        } catch (e) {}
+        return '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12.5l5 5L20 6.5" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      }
+
+      function card(entry) {
+        var tl = timelineView(entry.hash);
+        var time = entry.time || (tl && tl.duration ? secondsToTime(tl.duration) : '');
+        var info = [];
+        if (entry.rate) info.push(tpl('uas_prestige_rate', { rate: esc(entry.rate) }).prop('outerHTML') || '');
+        var i;
+        for (i = 0; i < entry.info.length; i++) if (entry.info[i]) info.push('<span>' + esc(entry.info[i]) + '</span>');
+        var el = tpl('uas_prestige_full', {
+          title: esc(entry.title),
+          time: esc(time),
+          info: info.join('<span class="online-prestige-split">●</span>'),
+          quality: esc(entry.quality || '')
+        });
+        var image = el.find('.online-prestige__img');
+        var loader = el.find('.online-prestige__loader');
+        function number() {
+          if (!entry.number) return;
+          image.append($jq('<div class="online-prestige__episode-number"></div>').text(entry.number < 10 ? '0' + entry.number : String(entry.number)));
+        }
+        var img = el.find('img')[0];
+        if (entry.image && img) {
+          img.onload = function () {
+            image.addClass('online-prestige__img--loaded');
+            loader.remove();
+            number();
+          };
+          img.onerror = function () {
+            loader.remove();
+            number();
+          };
+          img.src = entry.image;
+          images.push(img);
+        } else {
+          loader.remove();
+          number();
+        }
+        if (tl && Lampa.Timeline.render) {
+          try {
+            el.find('.online-prestige__timeline').append(Lampa.Timeline.render(tl));
+          } catch (e) {}
+        }
+        if (tl && Number(tl.percent) >= 90) image.append('<div class="online-prestige__viewed">' + viewedIcon() + '</div>');
+        el.on('hover:enter', function () {
+          enter(entry);
+        });
+        bindFocus(el);
+        return el;
+      }
+
+      function enter(entry) {
+        try {
+          if (movie.id && Lampa.Favorite && Lampa.Favorite.add) Lampa.Favorite.add('history', movie, 100);
+        } catch (e) {}
+        saveChoice({ source: source.id });
+        var patch = { voice: entry.voice };
+        if (view.results) patch.result = itemKey(view.results[view.resultIdx]);
+        if (view.dle) patch.season = (view.dle.tree[view.seasonIdx] || {}).season;
+        saveSourceChoice(patch);
+        setWatched({
+          source: source.id,
+          name: source.name,
+          voice: entry.voice,
+          season: entry.season,
+          episode: entry.episode,
+          film: !entry.number
+        });
+        entry.play();
+      }
+
+      function sameEntry(w, entry) {
+        if (!w || w.source !== source.id) return false;
+        if (w.film) return !entry.number && entry.voice === w.voice;
+        return !!entry.episode && Number(entry.episode) === Number(w.episode) && Number(entry.season || 0) === Number(w.season || 0);
+      }
+
+      function updateWatched() {
+        var body = scroll.render().find('.online-prestige-watched__body');
+        if (!body.length) return;
+        body.empty();
+        var w = watched();
+        if (!w) {
+          body.append($jq('<span></span>').text('Немає історії перегляду'));
+          return;
+        }
+        var line = [w.name, w.voice, w.season ? 'Сезон ' + w.season : '', w.film ? 'Продовжити: фільм' : 'Продовжити: серія ' + w.episode];
+        var i;
+        for (i = 0; i < line.length; i++) if (line[i]) body.append($jq('<span></span>').text(line[i]));
+      }
+
+      function continueWatch() {
+        var w = watched();
+        if (!w) {
+          noty('Історії перегляду ще немає');
+          return;
+        }
+        var i;
+        for (i = 0; i < entries.length; i++) {
+          if (sameEntry(w, entries[i])) {
+            enter(entries[i]);
+            return;
+          }
+        }
+        if (source && w.source !== source.id && changeSource(w.source)) {
+          noty('Відкриваю ' + w.name);
+          return;
+        }
+        noty(w.film ? 'Цієї озвучки немає в списку' : 'Серії ' + w.episode + ' немає в поточному списку');
+      }
+
+      function draw(list) {
+        reset();
+        entries = list;
+        var head = tpl('uas_prestige_watched', {});
+        head.on('hover:enter', continueWatch);
+        bindFocus(head);
+        scroll.append(head);
+        updateWatched();
+        var w = watched();
+        var focus = null;
+        var first = null;
+        var i;
+        for (i = 0; i < list.length; i++) {
+          var el = card(list[i]);
+          if (!first) first = el[0];
+          if (!focus && sameEntry(w, list[i])) focus = el[0];
+          scroll.append(el);
+        }
+        last = focus || first;
+        loading(false);
+      }
       function bestListPlayer(players) {
         var list = players.slice().sort(function (a, b) {
           var d = (b.episodesCount || 0) - (a.episodesCount || 0);
@@ -3265,134 +4187,6 @@
       function voiceLabel(voice) {
         return voice.name + (voice.isSub ? ' · субтитри' : '');
       }
-
-      function openVoices(source, item) {
-        var view = {
-          id: 'voices',
-          paint: function () {
-            paint({ heading: item.title, sub: 'Озвучки', loading: 'Завантажую озвучки…' });
-          }
-        };
-        stack.push(view);
-        view.paint();
-        client().translations(item.id).then(alive(function (voices) {
-          if (!voices.length) {
-            view.paint = function () {
-              paint({ heading: item.title, error: 'Озвучок не знайдено' });
-            };
-            view.paint();
-            return;
-          }
-          view.paint = function () {
-            var rows = [];
-            var i;
-            for (i = 0; i < voices.length; i++) {
-              (function (voice) {
-                var names = [];
-                var p;
-                var maxEp = 0;
-                for (p = 0; p < voice.players.length; p++) {
-                  names.push(voice.players[p].name);
-                  if ((voice.players[p].episodesCount || 0) > maxEp) maxEp = voice.players[p].episodesCount;
-                }
-                var meta = names.join(', ');
-                if (maxEp) meta += ' · ' + maxEp + ' сер.';
-                rows.push(row(voiceLabel(voice), meta, item.poster, function () {
-                  openEpisodes(source, item, voice, 0);
-                }));
-              })(voices[i]);
-            }
-            paint({
-              heading: item.title,
-              sub: [item.original, item.year].filter(Boolean).join(' · '),
-              rows: rows
-            });
-          };
-          view.paint();
-        }), alive(function (err) {
-          view.paint = function () {
-            paint({ heading: item.title, error: failText(err) });
-          };
-          view.paint();
-          noty(failText(err));
-        }));
-      }
-
-      function openEpisodes(source, item, voice, skip) {
-        var player = bestListPlayer(voice.players);
-        var view = {
-          id: 'episodes',
-          paint: function () {
-            paint({
-              heading: voiceLabel(voice),
-              sub: item.title,
-              loading: 'Завантажую серії…'
-            });
-          }
-        };
-        stack.push(view);
-        view.paint();
-        client().episodes(item.id, player.id, voice.id, skip, 100).then(alive(function (page) {
-          view.paint = function () {
-            renderEpisodes(item, voice, player, page, skip);
-          };
-          view.paint();
-        }), alive(function (err) {
-          view.paint = function () {
-            paint({ heading: voiceLabel(voice), error: failText(err) });
-          };
-          view.paint();
-          noty(failText(err));
-        }));
-      }
-
-      function renderEpisodes(item, voice, player, page, skip) {
-        var chips = [];
-        var total = page.total || page.episodes.length;
-        var pages = Math.ceil(total / 100);
-        var p;
-        if (pages > 1) {
-          for (p = 0; p < pages; p++) {
-            (function (index) {
-              var from = index * 100 + 1;
-              var to = Math.min(total, (index + 1) * 100);
-              var chip = $jq('<div class="uas-online__chip selector"></div>').text(from + '–' + to);
-              if (index * 100 === skip) chip.addClass('uas-online__chip--on');
-              chip.on('hover:enter', function () {
-                if (index * 100 === skip) return;
-                stack.pop();
-                openEpisodes(sourceById('animeon'), item, voice, index * 100);
-              });
-              chips.push(chip);
-            })(p);
-          }
-        }
-        var cards = [];
-        var i;
-        for (i = 0; i < page.episodes.length; i++) {
-          (function (ep, index) {
-            var card = $jq('<div class="uas-online__ep selector"></div>');
-            var thumb = $jq('<div class="uas-online__thumb"></div>');
-            var poster = ep.poster || item.poster;
-            if (poster) thumb.css('background-image', 'url("' + poster + '")');
-            thumb.append($jq('<div class="uas-online__num"></div>').text(ep.episode || (skip + index + 1)));
-            card.append(thumb);
-            card.append($jq('<div class="uas-online__ep-title"></div>').text('Серія ' + (ep.episode || (skip + index + 1))));
-            card.on('hover:enter', function () {
-              playEpisode(item, voice, player, page.episodes, index);
-            });
-            cards.push(card);
-          })(page.episodes[i], i);
-        }
-        paint({
-          heading: voiceLabel(voice),
-          sub: item.title + ' · ' + player.name + (total ? ' · ' + total + ' сер.' : ''),
-          chips: chips,
-          grid: cards,
-          empty: 'Серій не знайдено'
-        });
-      }
-
       function findEpisodeId(page, number) {
         var i;
         var list = page && page.episodes ? page.episodes : [];
@@ -3423,7 +4217,6 @@
         }
         function launch(stream) {
           stopLoad();
-          var base = item.original || item.title;
           var playTitle = item.title + ' — Серія ' + current.episode + ' · ' + voice.name;
           var file = {
             title: playTitle,
@@ -3436,7 +4229,7 @@
             noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
           }
           try {
-            var hash = Lampa.Utils && Lampa.Utils.hash ? Lampa.Utils.hash([1, '', current.episode, base].join('')) : '';
+            var hash = animeonHash(item, current);
             if (hash && Lampa.Timeline && Lampa.Timeline.view) file.timeline = Lampa.Timeline.view(hash);
           } catch (e) {}
           var playlist = [];
@@ -3448,6 +4241,10 @@
                 return;
               }
               var cell = { title: item.title + ' — Серія ' + ep.episode };
+              try {
+                var cellHash = animeonHash(item, ep);
+                if (cellHash && Lampa.Timeline && Lampa.Timeline.view) cell.timeline = Lampa.Timeline.view(cellHash);
+              } catch (e3) {}
               cell.url = function (call) {
                 resolveOne(ep, 0, null).then(function (next) {
                   cell.url = next.url;
@@ -3504,150 +4301,6 @@
         }));
       }
 
-      /* ---------- DLE-джерела: тайтл → сезони → озвучки → серії ---------- */
-
-      function seasonLabel(season) {
-        return season.season ? season.season + ' сезон' : 'Інші плеєри';
-      }
-
-      function openDleTitle(source, item) {
-        var view = {
-          id: 'dle-title',
-          paint: function () {
-            paint({ heading: item.title, sub: source.name, loading: 'Відкриваю сторінку…' });
-          }
-        };
-        stack.push(view);
-        view.paint();
-        dleClient(source).title(item.url).then(alive(function (page) {
-          if (!page.poster) page.poster = item.poster;
-          if (!page.title) page.title = item.title;
-          if (page.tree.length > 1) {
-            view.paint = function () {
-              var rows = [];
-              var i;
-              for (i = 0; i < page.tree.length; i++) {
-                (function (season) {
-                  var eps = 0;
-                  var v;
-                  for (v = 0; v < season.voices.length; v++) eps = Math.max(eps, season.voices[v].episodes.length);
-                  rows.push(row(seasonLabel(season), season.voices.length + ' озв. · ' + eps + ' сер.', page.poster, function () {
-                    openDleSeason(source, page, season);
-                  }));
-                })(page.tree[i]);
-              }
-              paint({
-                heading: page.title,
-                sub: [page.original, page.year, source.name].filter(Boolean).join(' · '),
-                rows: rows
-              });
-            };
-          } else {
-            view.paint = function () {
-              renderDleVoices(source, page, page.tree[0]);
-            };
-          }
-          view.paint();
-        }), alive(function (err) {
-          view.paint = function () {
-            paint({
-              heading: item.title,
-              sub: source.name,
-              error: failText(err) + (err && err.geo && source.login ? ' Для UAFlix можна вказати cookie входу в налаштуваннях.' : '')
-            });
-          };
-          view.paint();
-          noty(failText(err));
-        }));
-      }
-
-      function openDleSeason(source, page, season) {
-        var view = {
-          id: 'dle-season',
-          paint: function () {
-            renderDleVoices(source, page, season);
-          }
-        };
-        stack.push(view);
-        view.paint();
-      }
-
-      function renderDleVoices(source, page, season) {
-        var rows = [];
-        var i;
-        for (i = 0; i < season.voices.length; i++) {
-          (function (voice) {
-            var film = voice.episodes.length === 1 && !voice.episodes[0].episode;
-            var meta = voice.players.join(', ') + (film ? '' : ' · ' + voice.episodes.length + ' сер.');
-            rows.push(row(voice.name, meta, page.poster, function () {
-              if (film) playDle(source, page, season, voice, voice.episodes, 0);
-              else openDleEpisodes(source, page, season, voice, 0);
-            }));
-          })(season.voices[i]);
-        }
-        paint({
-          heading: page.title + (season.season ? ' · ' + season.season + ' сезон' : ''),
-          sub: [page.original, page.year, source.name, page.serial ? 'Озвучки' : 'Озвучки й плеєри'].filter(Boolean).join(' · '),
-          rows: rows,
-          empty: 'Озвучок не знайдено'
-        });
-      }
-
-      function openDleEpisodes(source, page, season, voice, offset) {
-        var view = {
-          id: 'dle-episodes',
-          paint: function () {
-            var total = voice.episodes.length;
-            var chips = [];
-            var pages = Math.ceil(total / 100);
-            var p;
-            if (pages > 1) {
-              for (p = 0; p < pages; p++) {
-                (function (index) {
-                  var a = voice.episodes[index * 100];
-                  var b = voice.episodes[Math.min(total, (index + 1) * 100) - 1];
-                  var chip = $jq('<div class="uas-online__chip selector"></div>').text((a.episode || index * 100 + 1) + '–' + (b.episode || Math.min(total, (index + 1) * 100)));
-                  if (index * 100 === offset) chip.addClass('uas-online__chip--on');
-                  chip.on('hover:enter', function () {
-                    if (index * 100 === offset) return;
-                    offset = index * 100;
-                    view.paint();
-                  });
-                  chips.push(chip);
-                })(p);
-              }
-            }
-            var cards = [];
-            var list = voice.episodes.slice(offset, offset + 100);
-            var i;
-            for (i = 0; i < list.length; i++) {
-              (function (ep, index) {
-                var card = $jq('<div class="uas-online__ep selector"></div>');
-                var thumb = $jq('<div class="uas-online__thumb"></div>');
-                var poster = ep.poster || page.poster;
-                if (poster) thumb.css('background-image', 'url("' + poster + '")');
-                thumb.append($jq('<div class="uas-online__num"></div>').text(ep.episode || (index + 1)));
-                card.append(thumb);
-                card.append($jq('<div class="uas-online__ep-title"></div>').text(ep.title));
-                card.on('hover:enter', function () {
-                  playDle(source, page, season, voice, voice.episodes, index);
-                });
-                cards.push(card);
-              })(list[i], offset + i);
-            }
-            paint({
-              heading: voice.name,
-              sub: page.title + (season.season ? ' · ' + season.season + ' сезон' : '') + ' · ' + total + ' сер.',
-              chips: chips,
-              grid: cards,
-              empty: 'Серій не знайдено'
-            });
-          }
-        };
-        stack.push(view);
-        view.paint();
-      }
-
       function timelineHash(page, season, ep) {
         var base = movie.original_title || movie.original_name || page.original || page.title;
         try {
@@ -3696,6 +4349,10 @@
                   return;
                 }
                 var cell = { title: nameOf(ep) };
+                try {
+                  var cellHash = timelineHash(page, season, ep);
+                  if (cellHash && Lampa.Timeline && Lampa.Timeline.view) cell.timeline = Lampa.Timeline.view(cellHash);
+                } catch (e3) {}
                 cell.url = function (call) {
                   c.play(ep, page.url).then(function (next) {
                     var f = streamToFile(next, cell.title);
@@ -3727,67 +4384,158 @@
         }));
       }
 
-      function onBack() {
-        if (stack.length > 1) {
-          stack.pop();
-          stack[stack.length - 1].paint();
+      /* ---------- Фільтр: вибір у Lampa.Select ---------- */
+
+      function onFilterSelect(type, a, b) {
+        if (type === 'sort') {
+          closeSelect();
+          if (!source || a.source !== source.id) changeSource(a.source);
           return;
         }
-        Lampa.Activity.backward();
+        if (type !== 'filter' || !a) return;
+        if (a.stype === 'query') {
+          closeSelect();
+          askQuery();
+          return;
+        }
+        if (!b) return;
+        setTimeout(closeSelect, 10);
+        var t;
+        if (a.stype === 'result') {
+          if (!view.results || b.index === view.resultIdx) return;
+          view.resultIdx = b.index;
+          saveSourceChoice({ result: itemKey(view.results[b.index]) });
+          view = { results: view.results, resultIdx: b.index };
+          t = ++token;
+          reset();
+          openItem(t);
+          return;
+        }
+        if (view.dle) {
+          var tree = view.dle.tree;
+          if (a.stype === 'season') {
+            var prev = (tree[view.seasonIdx] && tree[view.seasonIdx].voices[view.voiceIdx] || {}).name;
+            view.seasonIdx = b.index;
+            view.voiceIdx = indexByName(tree[b.index].voices, prev);
+            view.offset = 0;
+            saveSourceChoice({ season: tree[b.index].season });
+          } else if (a.stype === 'voice') {
+            view.voiceIdx = b.index;
+            view.offset = 0;
+            saveSourceChoice({ voice: tree[view.seasonIdx].voices[b.index].name });
+          } else if (a.stype === 'page') {
+            view.offset = b.index * 100;
+          } else return;
+          t = ++token;
+          drawDle(t);
+          return;
+        }
+        if (view.voices) {
+          var item = view.results[view.resultIdx];
+          if (a.stype === 'voice') {
+            view.voiceIdx = b.index;
+            view.page = 0;
+            saveSourceChoice({ voice: view.voices[b.index].name });
+          } else if (a.stype === 'page') {
+            view.page = b.index;
+          } else return;
+          t = ++token;
+          if (view.film) drawAnimeonFilm(item);
+          else loadAnimeonPage(item, t);
+        }
       }
 
+      /* ---------- Життєвий цикл компонента ---------- */
+
       this.create = function () {
-        scroll.minus();
-        scroll.append(body);
-        html.append(scroll.render());
-        scroll.onWheel = function (step) {
-          if (typeof Navigator !== 'undefined' && Navigator.move) Navigator.move(step > 0 ? 'down' : 'up');
+        filter.onSelect = onFilterSelect;
+        filter.onBack = function () {
+          self.start();
         };
-        if (this.activity && this.activity.loader) this.activity.loader(true);
-        showSources();
+        filter.onSearch = function (value) {
+          closeSelect();
+          runQuery(value);
+        };
+        try {
+          filter.render().find('.filter--sort span').text('Джерело');
+          filter.render().find('.filter--filter span').text('Фільтр');
+        } catch (e) {}
+        files.render().addClass('uas_online');
+        try {
+          scroll.body().addClass('torrent-list');
+        } catch (e2) {}
+        files.appendHead(filter.render());
+        files.appendFiles(scroll.render());
+        try {
+          scroll.minus(files.render().find('.explorer__files-head'));
+        } catch (e3) {}
+        refreshSort();
+        filter.set('filter', [{ title: 'Інший запит', stype: 'query' }]);
+        loading(true);
+        begin();
+        return this.render();
       };
 
       this.start = function () {
+        try {
+          if (Lampa.Activity.active && self.activity && Lampa.Activity.active().activity !== self.activity) return;
+        } catch (e) {}
+        try {
+          if (Lampa.Background && Lampa.Background.immediately && Lampa.Utils && Lampa.Utils.cardImgBackgroundBlur) Lampa.Background.immediately(Lampa.Utils.cardImgBackgroundBlur(movie));
+        } catch (e2) {}
+        var nav = typeof Navigator !== 'undefined' ? Navigator : null;
         Lampa.Controller.add('content', {
           toggle: function () {
-            Lampa.Controller.collectionSet(scroll.render());
+            Lampa.Controller.collectionSet(scroll.render(), files.render());
             Lampa.Controller.collectionFocus(last || false, scroll.render());
           },
           up: function () {
-            if (typeof Navigator !== 'undefined' && Navigator.canmove('up')) Navigator.move('up');
+            if (nav && nav.canmove('up')) nav.move('up');
             else Lampa.Controller.toggle('head');
           },
           down: function () {
-            if (typeof Navigator !== 'undefined' && Navigator.canmove('down')) Navigator.move('down');
-          },
-          left: function () {
-            if (typeof Navigator !== 'undefined' && Navigator.canmove('left')) Navigator.move('left');
-            else Lampa.Controller.toggle('menu');
+            if (nav) nav.move('down');
           },
           right: function () {
-            if (typeof Navigator !== 'undefined' && Navigator.canmove('right')) Navigator.move('right');
+            if (nav && nav.canmove('right')) nav.move('right');
+            else filter.show('Фільтр', 'filter');
           },
-          back: onBack
+          left: function () {
+            if (nav && nav.canmove('left')) nav.move('left');
+            else Lampa.Controller.toggle('menu');
+          },
+          back: self.back
         });
         Lampa.Controller.toggle('content');
+      };
+
+      this.back = function () {
+        Lampa.Activity.backward();
       };
 
       this.pause = function () {};
       this.stop = function () {};
       this.render = function () {
-        return html;
+        return files.render();
       };
       this.destroy = function () {
         destroyed = true;
-        try { scroll.destroy(); } catch (e) {}
-        html.remove();
+        token++;
+        clearImages();
+        try { if (filter.destroy) filter.destroy(); } catch (e) {}
+        try { files.destroy(); } catch (e2) {}
+        try { scroll.destroy(); } catch (e3) {}
       };
     }
 
     function boot() {
       if (root.Lampa.ua_sources_started) return;
       root.Lampa.ua_sources_started = true;
-      if (!$jq('#uas-style').length) $jq('body').append($jq(CSS));
+      if (!$jq('#uas_style').length) $jq('body').append($jq(CSS));
+      if (Lampa.Template && Lampa.Template.add) {
+        var name;
+        for (name in TPL) if (TPL.hasOwnProperty(name)) Lampa.Template.add(name, TPL[name]);
+      }
       Lampa.Component.add('ua_sources', SourcesComponent);
       addSettings();
       Lampa.Listener.follow('full', function (e) {
