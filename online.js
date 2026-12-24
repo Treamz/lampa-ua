@@ -1458,6 +1458,71 @@
     return list;
   }
 
+  /* Українська й англійська назви з TMDB: Lampa часто показує картку російською,
+     а українські сайти російських назв не знають. */
+  function tmdbTitles(movie) {
+    return new Promise(function (resolve) {
+      try {
+        var L = root.Lampa;
+        movie = movie || {};
+        if (!L || !L.TMDB || !L.TMDB.api || !L.TMDB.key || !movie.id || !L.Reguest) return resolve([]);
+        if (movie.source && movie.source !== 'tmdb' && movie.source !== 'cub') return resolve([]);
+        var type = movieSerial(movie) ? 'tv' : 'movie';
+        var url = L.TMDB.api(type + '/' + movie.id + '?api_key=' + L.TMDB.key() + '&language=uk-UA&append_to_response=translations,alternative_titles');
+        var net = new L.Reguest();
+        net.timeout(8000);
+        net.silent(url, function (json) {
+          try {
+            if (typeof json === 'string') json = JSON.parse(json);
+            var out = [];
+            var push = function (t) {
+              t = String(t || '').trim();
+              if (t && out.indexOf(t) < 0) out.push(t);
+            };
+            push(json.title || json.name);
+            var tr = json.translations && json.translations.translations || [];
+            var i;
+            for (i = 0; i < tr.length; i++) {
+              if (tr[i].iso_639_1 === 'uk' && tr[i].data) push(tr[i].data.title || tr[i].data.name);
+            }
+            for (i = 0; i < tr.length; i++) {
+              if (tr[i].iso_639_1 === 'en' && tr[i].data) push(tr[i].data.title || tr[i].data.name);
+            }
+            push(json.original_title || json.original_name);
+            var alt = json.alternative_titles ? (json.alternative_titles.titles || json.alternative_titles.results || []) : [];
+            for (i = 0; i < alt.length; i++) if (alt[i].iso_3166_1 === 'UA') push(alt[i].title);
+            resolve(out);
+          } catch (e) {
+            resolve([]);
+          }
+        }, function () {
+          resolve([]);
+        });
+      } catch (e) {
+        resolve([]);
+      }
+    });
+  }
+
+  /* Спершу українські назви, далі оригінал; російські — лише якщо інших немає. */
+  function mergeQueries(extra, base) {
+    var list = [];
+    var ru = [];
+    var all = (extra || []).concat(base || []);
+    var i;
+    for (i = 0; i < all.length; i++) {
+      var q = String(all[i] || '').trim();
+      if (q.length < 2 || list.indexOf(q) >= 0 || ru.indexOf(q) >= 0) continue;
+      if (isRussian(q) || (/[а-яё]/i.test(q) && !/[іїєґ]/i.test(q) && extra && extra.length && extra.indexOf(q) < 0)) ru.push(q);
+      else list.push(q);
+    }
+    for (i = 0; i < list.length; i++) {
+      var short = list[i].split(/[:–—]/)[0].trim();
+      if (short.length >= 2 && list.indexOf(short) < 0) list.push(short);
+    }
+    return list.length ? list : ru;
+  }
+
   function movieYear(movie) {
     movie = movie || {};
     var s = movie.release_date || movie.first_air_date || movie.year || '';
@@ -2900,6 +2965,7 @@
       var title = movieTitle(movie);
       var serial = movieSerial(movie);
       var manual = false;
+      var tmdbJob = null;
 
       function alive(fn) {
         return function (v) {
@@ -3026,14 +3092,21 @@
         view.paint();
         if (!queries.length) return;
         var isDle = source.engine === 'dle';
-        var job = isDle ? dleClient(source).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual }) : searchAll(client(), queries, year);
+        var titlesJob = manual ? Promise.resolve(null) : (tmdbJob || (tmdbJob = tmdbTitles(movie).then(function (extra) {
+          queries = mergeQueries(extra, queries);
+          return extra;
+        })));
+        var job = titlesJob.then(function () {
+          return isDle ? dleClient(source).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual }) : searchAll(client(), queries, year);
+        });
         job.then(alive(function (list) {
           if (!list.length) {
+            var tried = queries.slice(0, 4).join('», «');
             view.paint = function () {
               paint({
                 heading: source.name,
                 sub: queries[0] || title,
-                error: 'Нічого не знайдено за запитом «' + (queries[0] || title) + '»',
+                error: 'Нічого не знайдено за запитами «' + (tried || title) + '»' + (source.anime ? '. ' + source.name + ' — це лише аніме.' : ''),
                 chips: [searchChip(source)]
               });
             };
