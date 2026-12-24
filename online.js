@@ -570,8 +570,11 @@
     return 'iframe';
   }
 
+  /* Через проксі Ashdi не відповідає (блокує адреси Cloudflare), тож тоді він останній. */
+  var PROXY_RANK = { Moon: 1, Fenix: 2, Ashdi: 3 };
+  var proxyMode = false;
   function playerRank(name) {
-    return PLAYER_RANK[name] || 9;
+    return (proxyMode ? PROXY_RANK : PLAYER_RANK)[name] || 9;
   }
 
   function BitReader(bytes, bitStart) {
@@ -2688,15 +2691,92 @@
       debug(text);
     }
 
+    /* Вбудований CORS-проксі: потрібен на iOS, у браузері, на Tizen/webOS —
+       там сайти без Access-Control-Allow-Origin блокуються. На Android іде напряму. */
+    var DEFAULT_PROXY = 'https://lampa-ua-proxy.treamz.me/';
+
+    function nativeApp() {
+      try {
+        if (Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('android')) return true;
+      } catch (e) {}
+      return false;
+    }
+
+    function builtinProxy() {
+      var p = String(setting('uas_proxy', '') || '').trim();
+      if (p === 'off' || p === '-') return false;
+      if (p) return false;
+      return !nativeApp();
+    }
+
+    /* Запит через вбудований проксі: заголовки, які браузер не дає ставити, ідуть як X-*. */
+    function proxyFetch(url, options) {
+      var target = DEFAULT_PROXY + '?url=' + encodeURIComponent(url);
+      var headers = {
+        'X-Referer': options.referer || (originOf(url) + '/'),
+        'Accept': options.accept || '*/*'
+      };
+      if (options.origin) headers['X-Origin'] = options.origin;
+      if (options.headers) {
+        var hk;
+        for (hk in options.headers) {
+          if (!options.headers.hasOwnProperty(hk)) continue;
+          if (/^referer$/i.test(hk)) headers['X-Referer'] = options.headers[hk];
+          else if (/^origin$/i.test(hk)) headers['X-Origin'] = options.headers[hk];
+          else if (/^(content-type|x-requested-with|accept)$/i.test(hk)) headers[hk] = options.headers[hk];
+        }
+      }
+      if (options.body && !headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/json';
+      var cookie = [options.cookie || '', options.jar ? options.jar.header(url) : ''].filter(Boolean).join('; ');
+      if (cookie) headers['X-Cookie'] = cookie;
+      return new Promise(function (resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        var finished = false;
+        var timer = setTimeout(function () {
+          if (finished) return;
+          finished = true;
+          try { xhr.abort(); } catch (e) {}
+          reject(error('Час очікування вичерпано', 408));
+        }, options.timeout || TIMEOUT);
+        xhr.open(options.body ? 'POST' : (options.method || 'GET'), target, true);
+        var h;
+        for (h in headers) if (headers.hasOwnProperty(h)) {
+          try { xhr.setRequestHeader(h, headers[h]); } catch (e) {}
+        }
+        xhr.onload = function () {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          try {
+            var sc = xhr.getResponseHeader('X-Set-Cookie');
+            if (sc && options.jar) options.jar.set(url, sc);
+          } catch (e) {}
+          if (xhr.status >= 200 && xhr.status < 400) resolve(xhr.responseText);
+          else reject(error(hostOf(url) + ': HTTP ' + xhr.status, xhr.status));
+        };
+        xhr.onerror = function () {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          reject(error('Немає з\'єднання з проксі', 0));
+        };
+        xhr.send(options.body || null);
+      });
+    }
+
     function applyProxy(url) {
       var p = String(setting('uas_proxy', '') || '').trim();
-      if (!p) return url;
+      if (!p || p === 'off' || p === '-') return url;
       if (p.indexOf('{url}') >= 0) return p.replace('{url}', encodeURIComponent(url));
       return trimSlash(p) + (p.indexOf('?') >= 0 ? '&url=' : '?url=') + encodeURIComponent(url);
     }
 
     function lampaFetchText(url, options) {
       options = options || {};
+      if (builtinProxy() && typeof XMLHttpRequest !== 'undefined') {
+        proxyMode = true;
+        return proxyFetch(url, options);
+      }
       var target = applyProxy(url);
       if (!Lampa.Reguest) return fetchText(target, options);
       return new Promise(function (resolve, reject) {
@@ -2905,7 +2985,7 @@
         },
         field: {
           name: 'Проксі запитів',
-          description: 'Лише якщо браузер блокує прямі запити (CORS). {url} замінюється на адресу запиту. На Android зазвичай не потрібен'
+          description: 'Порожньо — вбудований проксі на iOS і в браузері, на Android напряму. Свій проксі: адреса з {url}. Вимкнути проксі: off'
         }
       });
     }

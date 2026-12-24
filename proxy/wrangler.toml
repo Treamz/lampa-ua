@@ -1,0 +1,5 @@
+name = "lampa-ua-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "lampa-ua-proxy.treamz.me", custom_domain = true }]
