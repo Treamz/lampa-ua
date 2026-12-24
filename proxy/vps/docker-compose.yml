@@ -1,0 +1,19 @@
+services:
+  proxy:
+    image: denoland/deno:2.9.8
+    restart: unless-stopped
+    command: ["deno", "run", "--allow-net", "--allow-env", "/app/main.ts"]
+    volumes:
+      - ./main.ts:/app/main.ts:ro
+    env_file: .env
+    networks: [addon_torrentio-network]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=addon_torrentio-network
+      - traefik.http.routers.lampaua.entrypoints=websecure
+      - traefik.http.routers.lampaua.rule=Host(`${PROXY_HOST}`)
+      - traefik.http.routers.lampaua.tls.certresolver=letsencrypt
+      - traefik.http.services.lampaua.loadbalancer.server.port=8000
+networks:
+  addon_torrentio-network:
+    external: true

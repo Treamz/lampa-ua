@@ -6,12 +6,12 @@ function cors(h) {
   h.set('Access-Control-Allow-Origin', '*');
   h.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   h.set('Access-Control-Allow-Headers', '*');
-  h.set('Access-Control-Expose-Headers', 'X-Set-Cookie, X-Final-Url');
+  h.set('Access-Control-Expose-Headers', 'X-Set-Cookie, X-Final-Url, X-Via');
   return h;
 }
 
 export default {
-  async fetch(req) {
+  async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(new Headers()) });
     const u = new URL(req.url);
     const target = u.searchParams.get('url');
@@ -34,18 +34,43 @@ export default {
     const cookie = req.headers.get('X-Cookie');
     if (cookie) h.set('Cookie', cookie);
 
-    const init = { method: req.method, headers: h, redirect: 'follow' };
-    if (req.method === 'POST') init.body = await req.arrayBuffer();
-    let r;
-    try { r = await fetch(t.toString(), init); }
-    catch (e) { return new Response('upstream error: ' + e.message, { status: 502, headers: cors(new Headers()) }); }
+    const body = req.method === 'POST' ? await req.arrayBuffer() : undefined;
+    let r = null;
+    let via = 'direct';
+    // Спершу через VPS: Ashdi й AniTube блокують адреси Cloudflare.
+    if (env && env.VPS_URL && env.PROXY_SECRET) {
+      const vh = new Headers();
+      for (const k of ['Accept', 'Content-Type', 'X-Requested-With', 'X-Referer', 'X-Origin', 'X-Cookie']) {
+        const v = req.headers.get(k);
+        if (v) vh.set(k, v);
+      }
+      vh.set('X-Proxy-Secret', env.PROXY_SECRET);
+      try {
+        const vr = await fetch(env.VPS_URL + '?url=' + encodeURIComponent(t.toString()), { method: req.method, headers: vh, body });
+        via = 'vps-' + vr.status;
+        // 403 «forbidden»/«host not allowed» — це відмова самого VPS, а не сайту.
+        let own = false;
+        if (vr.status === 403) {
+          const txt = await vr.clone().text();
+          own = txt.indexOf('forbidden') === 0 || txt.indexOf('host not') === 0;
+        }
+        if (vr.status !== 502 && !own) { r = vr; via = 'vps'; }
+      } catch (e) { via = 'vps-err'; }
+    }
+    if (!r) {
+      try { r = await fetch(t.toString(), { method: req.method, headers: h, redirect: 'follow', body }); }
+      catch (e) { return new Response('upstream error: ' + e.message, { status: 502, headers: cors(new Headers()) }); }
+    }
 
     const out = new Headers();
     const keep = ['content-type', 'content-length', 'cache-control', 'last-modified', 'etag'];
     for (const k of keep) { const v = r.headers.get(k); if (v) out.set(k, v); }
+    const vsc = r.headers.get('X-Set-Cookie');
     const sc = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
-    if (sc.length) out.set('X-Set-Cookie', sc.map(c => c.split(';')[0]).join('; '));
-    out.set('X-Final-Url', r.url);
+    if (vsc) out.set('X-Set-Cookie', vsc);
+    else if (sc.length) out.set('X-Set-Cookie', sc.map(c => c.split(';')[0]).join('; '));
+    out.set('X-Via', via);
+    out.set('X-Final-Url', r.headers.get('X-Final-Url') || r.url);
     return new Response(r.body, { status: r.status, headers: cors(out) });
   }
 };
