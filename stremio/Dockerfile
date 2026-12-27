@@ -4,7 +4,7 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY online.js ./online.js
-COPY stremio/server.js stremio/egress.js ./stremio/
+COPY stremio/server.js stremio/egress.js stremio/animeon-catalog.js ./stremio/
 ENV NODE_ENV=production PORT=7010
 USER node
 EXPOSE 7010

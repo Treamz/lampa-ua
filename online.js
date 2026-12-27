@@ -421,8 +421,9 @@
       });
     }
 
-    function episodes(animeId, playerId, translationId, skip, take) {
-      var path = '/api/player/' + encodeURIComponent(animeId) + '/episodes?take=' + (take || 100) + '&skip=' + (skip || 0) + '&playerId=' + encodeURIComponent(playerId) + '&translationId=' + encodeURIComponent(translationId) + '&includeAlternative=true';
+    /* fromStart: у фільмів Ashdi/Moon єдина «серія» має номер 0, і без fromStart=true список порожній. */
+    function episodes(animeId, playerId, translationId, skip, take, fromStart) {
+      var path = '/api/player/' + encodeURIComponent(animeId) + '/episodes?take=' + (take || 100) + '&skip=' + (skip || 0) + '&playerId=' + encodeURIComponent(playerId) + '&translationId=' + encodeURIComponent(translationId) + '&includeAlternative=true' + (fromStart ? '&fromStart=true' : '');
       return getJson(path).then(function (data) {
         var list = data && data.episodes ? data.episodes : [];
         var out = [];

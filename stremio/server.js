@@ -3,8 +3,10 @@
    логіка пошуку й резолву тут не дублюється. Node ≥ 20, без npm-залежностей.
 
    Маршрути:
-     /manifest.json, /{config}/manifest.json   — маніфест (config = список увімкнених джерел)
-     /stream/{type}/{id}.json                   — список озвучок/плеєрів (без резолву потоків)
+     /manifest.json, /{config}/manifest.json   — маніфест (config = увімкнені джерела й no-<каталог>)
+     /catalog/{type}/{id}[/{extra}].json        — рядки AnimeON: нові серії, популярне, онгоїнги, найкраще, фільми, пошук
+     /meta/{type}/animeon:{id}.json             — картка тайтлу AnimeON із серіями (animeon-catalog.js)
+     /stream/{type}/{id}.json                   — список озвучок/плеєрів (без резолву потоків); id: tt…, kitsu:…, animeon:…
      /play/{token}                              — резолв одного потоку при відкритті → 302 на m3u8
      /configure                                 — сторінка вибору джерел
      /health                                    — перевірка живості
@@ -34,6 +36,7 @@ var egress = require('./egress');
 egress.install(process.env.UA_PROXY_URL);
 
 var ua = require(process.env.UA_ONLINE_JS || path.join(__dirname, '..', 'online.js'));
+var animeonCatalog = require('./animeon-catalog');
 
 var PORT = Number(process.env.PORT) || 7010;
 var PUBLIC_URL = String(process.env.PUBLIC_URL || '').replace(/\/+$/, '');
@@ -138,19 +141,30 @@ function shortHash(s) {
   return (h >>> 0).toString(36);
 }
 
-/* ---------- Конфігурація з URL: «animeon,uafilm,kinotron» ---------- */
+/* ---------- Конфігурація з URL: «animeon,uafilm,kinotron,no-top» ----------
+   Id джерел — увімкнені джерела (немає жодного — усі); no-<ключ> — вимкнений каталог AnimeON. */
 
-function parseConfig(seg) {
+function configTokens(seg) {
   var raw = '';
   try {
     raw = decodeURIComponent(String(seg || ''));
   } catch (e) {
     raw = String(seg || '');
   }
-  var list = raw.split(/[,|\s]+/).map(function (x) { return x.trim().toLowerCase(); }).filter(function (x) {
+  return raw.split(/[,|\s]+/).map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean);
+}
+
+function parseConfig(seg) {
+  var list = configTokens(seg).filter(function (x) {
     return SOURCE_IDS.indexOf(x) >= 0;
   });
   return list.length ? list : SOURCE_IDS.slice();
+}
+
+function disabledCatalogs(seg) {
+  return configTokens(seg).filter(function (x) {
+    return x.indexOf('no-') === 0 && animeonCatalog.KEYS.indexOf(x.slice(3)) >= 0;
+  }).map(function (x) { return x.slice(3); });
 }
 
 /* ---------- Назви й номери: TMDB → (фолбек) Cinemeta + Вікідані; Kitsu ---------- */
@@ -159,6 +173,10 @@ function parseId(type, id) {
   var parts = String(id || '').split(':');
   if (parts[0] === 'kitsu') {
     return { kind: 'kitsu', id: parts[1], season: 1, episode: parts[2] ? Number(parts[2]) : 0, type: type };
+  }
+  if (parts[0] === 'animeon') {
+    if (!/^\d+$/.test(parts[1] || '')) return null;
+    return { kind: 'animeon', id: parts[1], season: parts[2] ? 1 : 0, episode: parts[2] ? Number(parts[2]) || 1 : 0, type: type };
   }
   if (!/^tt\d+$/.test(parts[0])) return null;
   return { kind: 'imdb', id: parts[0], season: parts[1] ? Number(parts[1]) : 0, episode: parts[2] ? Number(parts[2]) : 0, type: type };
@@ -317,6 +335,7 @@ function getMeta(ref) {
 /* ---------- Спільні клієнти рушія (свої кеші й cookie-jar на весь процес) ---------- */
 
 var animeonClient = ua.createClient({ fetchText: ua.fetchText });
+var catalog = animeonCatalog.createCatalog({ memo: memo, getJson: getJson, host: ANIMEON_HOST });
 var dleClients = {};
 
 function dleClient(id) {
@@ -380,25 +399,45 @@ function animeonStreams(meta) {
       if (bySeason) pick = bySeason;
       else if (meta.season > 1) ep = meta.absolute;
     }
-    return animeonClient.translations(pick.id).then(function (voices) {
-      var out = [];
-      voices.forEach(function (v, vi) {
-        v.players.forEach(function (p) {
-          if (p.episodesCount && p.episodesCount < ep && meta.serial) return;
-          out.push({
-            source: 'animeon',
-            sourceName: 'AnimeON',
-            voice: v.name + (v.isSub ? ' (субтитри)' : ''),
-            player: p.name,
-            order: vi,
-            episode: meta.serial ? ep : 0,
-            title: pick.title,
-            quality: p.name === 'Moon' ? 'до 1080p' : '',
-            token: { s: 'animeon', a: pick.id, p: p.id, t: v.id, e: ep, n: p.name, v: v.name }
-          });
+    return animeonEntries(pick, ep, meta.serial);
+  });
+}
+
+/* Озвучки × плеєри тайтлу AnimeON для серії ep (фільм — ep 1, serial false). Спільне для tt/kitsu й animeon:. */
+function animeonEntries(pick, ep, serial) {
+  return animeonClient.translations(pick.id).then(function (voices) {
+    var out = [];
+    voices.forEach(function (v, vi) {
+      v.players.forEach(function (p) {
+        if (p.episodesCount && p.episodesCount < ep && serial) return;
+        out.push({
+          source: 'animeon',
+          sourceName: 'AnimeON',
+          voice: v.name + (v.isSub ? ' (субтитри)' : ''),
+          player: p.name,
+          order: vi,
+          episode: serial ? ep : 0,
+          title: pick.title,
+          quality: p.name === 'Moon' ? 'до 1080p' : '',
+          token: { s: 'animeon', a: pick.id, p: p.id, t: v.id, e: ep, n: p.name, v: v.name }
         });
       });
-      return out;
+    });
+    return out;
+  });
+}
+
+/* Потоки для id з каталогу AnimeON: тайтл відомий, пошук не потрібен. */
+function animeonIdEntries(ref) {
+  var key = 'src:animeon:id:' + ref.id + ':' + ref.episode;
+  return memo(key, SOURCE_TTL, function () {
+    var title = withTimeout(catalog.details(ref.id).then(function (a) {
+      return { title: a.titleUa || a.titleEn || '', serial: a.type !== 'movie' };
+    }), 3000, null);
+    return title.then(function (t) {
+      /* Без серії в id — фільм (або тайтл з однією серією): перша серія без номера в описі. */
+      var serial = ref.episode > 0 && (!t || t.serial);
+      return animeonEntries({ id: ref.id, title: t ? t.title : '' }, ref.episode || 1, serial);
     });
   });
 }
@@ -421,7 +460,16 @@ function findAnimeonEpisode(animeId, playerId, translationId, ep) {
       if (r0.page.total === 1 && r0.page.episodes[0]) return r0.page.episodes[0];
       return scan(ep - first - 3).then(function (r2) {
         if (r2.hit) return r2.hit;
-        throw new Error('серію ' + ep + ' не знайдено');
+        /* Фільм у Ashdi/Moon: єдина серія з номером 0, видно лише з fromStart. */
+        return animeonClient.episodes(animeId, playerId, translationId, 0, 10, true).then(function (p0) {
+          if (p0.episodes.length === 1 && Number(p0.total) <= 1) return p0.episodes[0];
+          var hit = null;
+          p0.episodes.forEach(function (x) {
+            if (!hit && Number(x.episode) === Number(ep)) hit = x;
+          });
+          if (hit) return hit;
+          throw new Error('серію ' + ep + ' не знайдено');
+        });
       });
     });
   });
@@ -604,33 +652,40 @@ function handleStream(type, id, enabled, base) {
   var ref = parseId(type, id);
   if (!ref) return Promise.resolve({ streams: [] });
   var deadline = Date.now() + STREAM_TIMEOUT;
-  return withTimeout(getMeta(ref), STREAM_TIMEOUT - 500, null).then(function (meta) {
-    if (!meta || !meta.queries.length) return { streams: [] };
-    var srcs = enabled.filter(function (sid) {
-      return !(ref.kind === 'kitsu' && !ua.sourceConfig(sid).anime && sid !== 'uaflix');
-    });
-    return Promise.all(srcs.map(function (sid) {
-      return withTimeout(sourceEntries(sid, ref, meta), deadline - Date.now(), []);
-    })).then(function (lists) {
-      var all = [];
-      lists.forEach(function (l, si) {
-        (l || []).forEach(function (e) {
-          e.srcOrder = si;
-          all.push(e);
-        });
+  var job;
+  if (ref.kind === 'animeon') {
+    /* Тайтл з каталогу AnimeON — лише його озвучки (джерело AnimeON, навіть якщо його вимкнено в списку). */
+    job = withTimeout(animeonIdEntries(ref), STREAM_TIMEOUT, []).then(function (l) { return [l]; });
+  } else {
+    job = withTimeout(getMeta(ref), STREAM_TIMEOUT - 500, null).then(function (meta) {
+      if (!meta || !meta.queries.length) return [];
+      var srcs = enabled.filter(function (sid) {
+        return !(ref.kind === 'kitsu' && !ua.sourceConfig(sid).anime && sid !== 'uaflix');
       });
-      all.sort(function (a, b) {
-        var pa = playerRank(a.player);
-        var pb = playerRank(b.player);
-        if (pa !== pb) return pa - pb;
-        if (a.srcOrder !== b.srcOrder) return a.srcOrder - b.srcOrder;
-        return a.order - b.order;
-      });
-      return {
-        streams: all.map(function (e) { return toStremio(e, base); }),
-        cacheMaxAge: all.length ? 1800 : 300
-      };
+      return Promise.all(srcs.map(function (sid) {
+        return withTimeout(sourceEntries(sid, ref, meta), deadline - Date.now(), []);
+      }));
     });
+  }
+  return job.then(function (lists) {
+    var all = [];
+    lists.forEach(function (l, si) {
+      (l || []).forEach(function (e) {
+        e.srcOrder = si;
+        all.push(e);
+      });
+    });
+    all.sort(function (a, b) {
+      var pa = playerRank(a.player);
+      var pb = playerRank(b.player);
+      if (pa !== pb) return pa - pb;
+      if (a.srcOrder !== b.srcOrder) return a.srcOrder - b.srcOrder;
+      return a.order - b.order;
+    });
+    return {
+      streams: all.map(function (e) { return toStremio(e, base); }),
+      cacheMaxAge: all.length ? 1800 : 300
+    };
   });
 }
 
@@ -971,17 +1026,20 @@ function apiRoute(name, p) {
 
 /* ---------- Маніфест і сторінка налаштування ---------- */
 
-function manifest(enabled, custom) {
+function manifest(enabled, custom, disabled) {
   var names = SOURCES.filter(function (s) { return enabled.indexOf(s.id) >= 0; }).map(function (s) { return s.name; });
+  var catalogs = catalog.manifestCatalogs(disabled);
+  var resources = [{ name: 'stream', types: ['movie', 'series', 'anime'], idPrefixes: ['tt', 'kitsu:', 'animeon:'] }];
+  if (catalogs.length) resources.unshift('catalog', { name: 'meta', types: ['series', 'movie'], idPrefixes: ['animeon:'] });
   return {
     id: 'ua.treamz.sources',
-    version: '1.0.0',
+    version: '1.1.0',
     name: 'Українські джерела',
-    description: 'Українська озвучка з AnimeON і DLE-сайтів (' + names.join(', ') + '). Той самий рушій, що й у плагіні для Lampa.' + (custom ? '' : ' Налаштуйте список джерел на сторінці /configure.'),
-    resources: ['stream'],
+    description: 'Українська озвучка з AnimeON і DLE-сайтів (' + names.join(', ') + '). Каталог AnimeON: нові серії, популярне, онгоїнги, пошук. Той самий рушій, що й у плагіні для Lampa.' + (custom ? '' : ' Налаштуйте джерела й каталоги на сторінці /configure.'),
+    resources: resources,
     types: ['movie', 'series', 'anime'],
-    idPrefixes: ['tt', 'kitsu:'],
-    catalogs: [],
+    idPrefixes: ['tt', 'kitsu:', 'animeon:'],
+    catalogs: catalogs,
     behaviorHints: { configurable: true, configurationRequired: false }
   };
 }
@@ -992,10 +1050,13 @@ function esc(s) {
   });
 }
 
-function configurePage(base, enabled) {
+function configurePage(base, enabled, disabled) {
   var rows = SOURCES.map(function (s) {
     var note = s.geo ? ' <span class="note">' + (egress.enabled() ? 'через український вихід сервера' : 'може працювати лише з українського IP') + '</span>' : '';
-    return '<label><input type="checkbox" value="' + s.id + '"' + (enabled.indexOf(s.id) >= 0 ? ' checked' : '') + '> <b>' + esc(s.name) + '</b> — ' + esc(s.descr) + note + '</label>';
+    return '<label><input type="checkbox" class="src" value="' + s.id + '"' + (enabled.indexOf(s.id) >= 0 ? ' checked' : '') + '> <b>' + esc(s.name) + '</b> — ' + esc(s.descr) + note + '</label>';
+  }).join('\n');
+  var cats = animeonCatalog.KEYS.map(function (k) {
+    return '<label><input type="checkbox" class="cat" value="' + k + '"' + (disabled.indexOf(k) < 0 ? ' checked' : '') + '> ' + esc(animeonCatalog.LABELS[k] || k) + '</label>';
   }).join('\n');
   var all = JSON.stringify(SOURCE_IDS);
   return '<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -1005,12 +1066,14 @@ function configurePage(base, enabled) {
     'label{display:block;padding:10px 12px;border:1px solid #232833;border-radius:10px;margin:8px 0;background:#171b22}' +
     '.note{color:#f2c14e;font-size:13px}a.btn{display:inline-block;margin:18px 12px 0 0;padding:12px 18px;border-radius:10px;background:#3d6b93;color:#fff;text-decoration:none}' +
     'code{display:block;margin-top:14px;padding:12px;border-radius:10px;background:#171b22;border:1px solid #2a2f3a;overflow-wrap:anywhere;color:#7cc4ff}' +
-    '</style></head><body><main><h1>Українські джерела</h1><p>Аддон для Stremio і Nuvio. Позначте джерела й установіть аддон.</p>' +
+    'h2{font-size:19px;margin:28px 0 0}</style></head><body><main><h1>Українські джерела</h1><p>Аддон для Stremio і Nuvio. Позначте джерела й установіть аддон.</p>' +
     rows +
+    '<h2>Каталог AnimeON</h2><p>Рядки на головній Stremio/Nuvio і в пошуку; картка тайтлу із серіями українською.</p>' + cats +
     '<a class="btn" id="install" href="#">Встановити в Stremio</a><a class="btn" id="copy" href="#">Скопіювати адресу</a><code id="url"></code>' +
     '<script>var base=' + JSON.stringify(base) + ',all=' + all + ';' +
-    'function url(){var on=[].slice.call(document.querySelectorAll("input:checked")).map(function(x){return x.value});' +
-    'var cfg=on.length&&on.length<all.length?on.join(","):"";return base+(cfg?"/"+cfg:"")+"/manifest.json"}' +
+    'function url(){var on=[].slice.call(document.querySelectorAll("input.src:checked")).map(function(x){return x.value});' +
+    'var off=[].slice.call(document.querySelectorAll("input.cat:not(:checked)")).map(function(x){return "no-"+x.value});' +
+    'var cfg=(on.length&&on.length<all.length?on:[]).concat(off).join(",");return base+(cfg?"/"+cfg:"")+"/manifest.json"}' +
     'function upd(){var u=url();document.getElementById("url").textContent=u;document.getElementById("install").href=u.replace(/^https?:/,"stremio:")}' +
     '[].forEach.call(document.querySelectorAll("input"),function(x){x.onchange=upd});' +
     'document.getElementById("copy").onclick=function(e){e.preventDefault();navigator.clipboard&&navigator.clipboard.writeText(url())};upd();' +
@@ -1044,7 +1107,27 @@ function sendJson(res, obj, maxAge) {
   });
 }
 
-var TOP = { 'manifest.json': 1, stream: 1, play: 1, configure: 1, health: 1, api: 1, '': 1 };
+var TOP = { 'manifest.json': 1, stream: 1, catalog: 1, meta: 1, play: 1, configure: 1, health: 1, api: 1, '': 1 };
+
+/* extra Stremio: «genre=Бойовик&skip=30» (сегмент шляху, закодований). */
+function parseExtra(seg) {
+  var out = {};
+  if (!seg) return out;
+  String(seg).replace(/\.json$/, '').split('&').forEach(function (pair) {
+    var i = pair.indexOf('=');
+    if (i <= 0) return;
+    var k;
+    var v;
+    try {
+      k = decodeURIComponent(pair.slice(0, i));
+      v = decodeURIComponent(pair.slice(i + 1).replace(/\+/g, ' '));
+    } catch (e) {
+      return;
+    }
+    out[k] = v;
+  });
+  return out;
+}
 
 function route(req, res) {
   var u = new URL(req.url, 'http://x');
@@ -1053,6 +1136,7 @@ function route(req, res) {
   var cfgSeg = '';
   if (parts.length > 1 && !TOP[parts[0]]) cfgSeg = parts.shift();
   var enabled = parseConfig(cfgSeg);
+  var disabled = disabledCatalogs(cfgSeg);
   var base = publicBase(req);
   var head = parts[0] || '';
 
@@ -1067,9 +1151,36 @@ function route(req, res) {
   }
   if (head === 'health') return sendJson(res, { ok: true, version: ua.version, tmdb: !!TMDB_KEY, uaEgress: egress.enabled() });
   if (head === 'configure') {
-    return send(res, 200, configurePage(base, enabled), { 'Content-Type': 'text/html; charset=utf-8' });
+    return send(res, 200, configurePage(base, enabled, disabled), { 'Content-Type': 'text/html; charset=utf-8' });
   }
-  if (head === 'manifest.json') return sendJson(res, manifest(enabled, !!cfgSeg), 3600);
+  if (head === 'manifest.json') {
+    /* Жанри для фільтрів каталогу — з AnimeON; перший запит після старту чекає їх до 3 с. */
+    return withTimeout(catalog.loadGenres(), 3000, []).then(function () {
+      sendJson(res, manifest(enabled, !!cfgSeg, disabled), 3600);
+    });
+  }
+  if (head === 'catalog' && (parts.length === 3 || parts.length === 4)) {
+    var cid = decodeURIComponent(parts[2].replace(/\.json$/, ''));
+    var extra = parseExtra(parts[3]);
+    return catalog.loadGenres().then(function () {
+      return catalog.catalog(parts[1], cid, extra);
+    }).then(function (out) {
+      sendJson(res, out, out.cacheMaxAge || 0);
+    }, function (err) {
+      console.error('catalog', cid, err && err.message);
+      sendJson(res, { metas: [] });
+    });
+  }
+  if (head === 'meta' && parts.length === 3) {
+    var mref = parseId(parts[1], decodeURIComponent(parts[2].replace(/\.json$/, '')));
+    if (!mref || mref.kind !== 'animeon') return sendJson(res, { meta: null });
+    return catalog.meta(mref.id).then(function (out) {
+      sendJson(res, out, out.cacheMaxAge || 0);
+    }, function (err) {
+      console.error('meta', mref.id, err && err.message);
+      sendJson(res, { meta: null });
+    });
+  }
   if (head === 'stream' && parts.length === 3) {
     var type = parts[1];
     var id = decodeURIComponent(parts[2].replace(/\.json$/, ''));

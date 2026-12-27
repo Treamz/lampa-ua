@@ -1,5 +1,7 @@
 /* Перевірка аддона Stremio: маніфест → /stream для One Piece 1×1 і «Гаррі Поттера» →
-   /play дає 302 на робочий плейлист (#EXTM3U).
+   /play дає 302 на робочий плейлист (#EXTM3U); каталог AnimeON: кожен рядок ≥ 10 позицій
+   з постером, skip дає іншу сторінку, пошук «Ван Піс»/«Naruto», картка із серіями,
+   потік першої серії з картки → 302 → #EXTM3U.
    Node ≥ 20, без npm. Запуск:
      node stremio/test.js                               — локальний сервер, сайти напряму
      node -r ./scripts/via-proxy.js stremio/test.js     — сайти через проксі (як з iOS)
@@ -111,20 +113,132 @@ function checkTitle(base, label, type, id, needAnimeon) {
   });
 }
 
+function json(r) {
+  try {
+    return JSON.parse(r.body);
+  } catch (e) {
+    return {};
+  }
+}
+
+function resource(m, name) {
+  var hit = null;
+  (m.resources || []).forEach(function (r) {
+    if (!hit && (r === name || (r && r.name === name))) hit = r;
+  });
+  return hit;
+}
+
+/* Каталог AnimeON: рядки → skip → пошук → картка → потік першої серії. */
+function checkCatalogs(base, m) {
+  var cats = m.catalogs || [];
+  var rows = cats.filter(function (c) { return !c.extraRequired; });
+  var meta = resource(m, 'meta');
+  report('маніфест: каталоги AnimeON', rows.length >= 4 && !!resource(m, 'catalog') && !!meta && meta.idPrefixes.indexOf('animeon:') >= 0,
+    cats.map(function (c) { return c.type + '/' + c.id; }).join(', '));
+  var firstSeries = null;
+  function row(i) {
+    if (i >= rows.length) return Promise.resolve();
+    var c = rows[i];
+    var url = base + '/catalog/' + c.type + '/' + c.id;
+    return get(url + '.json').then(function (r) {
+      var a = json(r).metas || [];
+      var withPoster = a.filter(function (x) { return x.poster && x.name && /^animeon:\d+$/.test(x.id); }).length;
+      report('каталог ' + c.name, a.length >= 10 && withPoster === a.length, a.length + ' позицій, з постером ' + withPoster + '; перші: ' + a.slice(0, 3).map(function (x) { return x.name; }).join(' | '));
+      if (!firstSeries && c.type === 'series' && a[0]) firstSeries = a[0];
+      if (!a.length) return;
+      return get(url + '/skip=' + a.length + '.json').then(function (r2) {
+        var b = json(r2).metas || [];
+        var same = b.filter(function (x) { return a.some(function (y) { return y.id === x.id; }); }).length;
+        report('каталог ' + c.name + ': skip=' + a.length, b.length > 0 && same < b.length, b.length + ' позицій, повторів ' + same);
+      });
+    }).then(function () { return row(i + 1); });
+  }
+  function search(q, type, id, want) {
+    return get(base + '/catalog/' + type + '/' + id + '/search=' + encodeURIComponent(q) + '.json').then(function (r) {
+      var a = json(r).metas || [];
+      var ok = a.some(function (x) { return want.test(x.name); });
+      report('пошук «' + q + '» (' + type + ')', ok, a.length + ' рез.: ' + a.slice(0, 3).map(function (x) { return x.name; }).join(' | '));
+    });
+  }
+  return row(0).then(function () {
+    return search('Ван Піс', 'series', 'animeon-search', /Ван Піс/);
+  }).then(function () {
+    return search('Naruto', 'series', 'animeon-search', /Наруто/);
+  }).then(function () {
+    return search('Naruto', 'movie', 'animeon-search-movie', /Наруто/);
+  }).then(function () {
+    /* Картка: One Piece (animeon:23) і перша позиція з рядка серіалів. */
+    var ids = ['animeon:23'];
+    if (firstSeries && ids.indexOf(firstSeries.id) < 0) ids.push(firstSeries.id);
+    function card(k) {
+      if (k >= ids.length) return Promise.resolve();
+      return get(base + '/meta/series/' + ids[k] + '.json').then(function (r) {
+        var x = json(r).meta || {};
+        var v = x.videos || [];
+        report('картка ' + ids[k], !!x.name && !!x.poster && v.length > 0 && v[0].id === ids[k] + ':1',
+          (x.name || '?') + ' · ' + (x.releaseInfo || '') + ' · жанри: ' + (x.genres || []).join(', ') + ' · серій ' + v.length + (x.imdb_id ? ' · ' + x.imdb_id : '') + (v[0] ? ' · 1: ' + v[0].title : ''));
+        if (!v.length) return;
+        return streams(base, 'series', v[0].id).then(function (s) {
+          report('картка ' + ids[k] + ': /stream серії 1', s.list.length > 0, s.list.length + ' потоків за ' + s.ms + ' мс: ' + s.list.slice(0, 3).map(function (z) { return z.name; }).join(' | '));
+          return playFirst('картка ' + ids[k], s.list);
+        });
+      }).then(function () { return card(k + 1); });
+    }
+    return card(0);
+  }).then(function () {
+    return get(base + '/meta/movie/animeon:285.json').then(function (r) {
+      var x = json(r).meta || {};
+      report('картка фільму animeon:285', x.type === 'movie' && x.behaviorHints && x.behaviorHints.defaultVideoId === 'animeon:285', (x.name || '?') + ' · ' + (x.releaseInfo || ''));
+      return streams(base, 'movie', 'animeon:285').then(function (s) {
+        return playFirst('фільм animeon:285', s.list);
+      });
+    });
+  });
+}
+
+/* Перший потік, що дає 302 → #EXTM3U (до трьох спроб). */
+function playFirst(label, list) {
+  var tries = list.slice(0, 3);
+  function one(i) {
+    if (i >= tries.length) {
+      report(label + ': /play → #EXTM3U', false, 'жодного робочого з ' + tries.length);
+      return Promise.resolve();
+    }
+    var s = tries[i];
+    return get(s.url).then(function (r) {
+      var loc = r.headers.location || '';
+      if (r.status !== 302 || !loc) return one(i + 1);
+      return playlistHead(loc).then(function (head) {
+        if (!/#EXTM3U/.test(head)) return one(i + 1);
+        report(label + ': /play → #EXTM3U', true, s.name + ' → ' + loc.split('?')[0].slice(0, 70) + (/lampa-ua-proxy/.test(loc) ? ' (HLS-проксі)' : ''));
+      }, function () { return one(i + 1); });
+    }, function () { return one(i + 1); });
+  }
+  return one(0);
+}
+
 function run(base) {
+  var mainManifest = {};
   return get(base + '/manifest.json').then(function (r) {
-    var m = {};
-    try { m = JSON.parse(r.body); } catch (e) {}
-    var ok = r.status === 200 && m.id === 'ua.treamz.sources' && m.resources.indexOf('stream') >= 0 && m.idPrefixes.indexOf('tt') >= 0 && m.behaviorHints && m.behaviorHints.configurable;
+    var m = json(r);
+    mainManifest = m;
+    var st = resource(m, 'stream');
+    var prefixes = st && st.idPrefixes || m.idPrefixes || [];
+    var ok = r.status === 200 && m.id === 'ua.treamz.sources' && !!st && prefixes.indexOf('tt') >= 0 && prefixes.indexOf('animeon:') >= 0 && m.behaviorHints && m.behaviorHints.configurable;
     report('маніфест', ok, m.name + ' ' + m.version + ' · ' + (m.types || []).join('/'));
-    return get(base + '/animeon,kinotron/manifest.json');
+    return get(base + '/animeon,kinotron,no-top,no-search/manifest.json');
   }).then(function (r) {
     var m = {};
     try { m = JSON.parse(r.body); } catch (e) {}
-    report('маніфест з конфігом', r.status === 200 && /AnimeON, Kinotron\)/.test(m.description || ''), (m.description || '').slice(0, 90));
+    var ids = (m.catalogs || []).map(function (c) { return c.id; });
+    report('маніфест з конфігом', r.status === 200 && /AnimeON, Kinotron\)/.test(m.description || '') && ids.indexOf('animeon-top') < 0 && ids.indexOf('animeon-search') < 0 && ids.indexOf('animeon-new') >= 0,
+      (m.description || '').slice(0, 60) + '… каталоги: ' + ids.join(', '));
     return get(base + '/configure');
   }).then(function (r) {
-    report('сторінка /configure', r.status === 200 && /type="checkbox"/.test(r.body));
+    report('сторінка /configure', r.status === 200 && /type="checkbox"/.test(r.body) && /class="cat"/.test(r.body));
+    return checkCatalogs(base, mainManifest);
+  }).then(function () {
     return checkTitle(base, 'One Piece 1×1', 'series', ONE_PIECE + ':1:1', true);
   }).then(function () {
     return checkTitle(base, 'Гаррі Поттер', 'movie', HARRY_POTTER, false);

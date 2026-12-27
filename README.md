@@ -38,7 +38,9 @@ JSON API (CORS `*`, завжди HTTP 200 з `{ok:true,…}` або `{ok:false,e
 
 - **[Встановити в Stremio](stremio://ua-stremio.treamz.me/manifest.json)** — `stremio://ua-stremio.treamz.me/manifest.json`
 - адреса маніфесту для Nuvio та інших клієнтів: `https://ua-stremio.treamz.me/manifest.json`
-- вибір джерел: <https://ua-stremio.treamz.me/configure> (адреса стає `https://ua-stremio.treamz.me/animeon,uafilm/manifest.json`)
+- вибір джерел і каталогів: <https://ua-stremio.treamz.me/configure> (адреса стає, наприклад, `https://ua-stremio.treamz.me/animeon,uafilm,no-top/manifest.json`)
+
+**Каталог AnimeON** (з версії аддона 1.1.0; хто встановив аддон раніше, має перевстановити його, щоб з'явились рядки). На головній — «AnimeON · Нові серії», «Популярне», «Онгоїнги», «Найкраще» і «Фільми». Усі, крім «Нових серій», фільтруються за жанром. У пошуку Stremio з'являються рядки «AnimeON» (серіали) і «AnimeON · Фільми». Картка тайтлу містить українську назву, оригінал, опис, жанри, рік, рейтинг AnimeON і MAL, IMDb id (якщо AnimeON його знає) і серії з назвами українською та датами виходу. Окремі сезони на AnimeON — окремі тайтли, тож у кожного своя картка із сезоном 1. Потоки — усі озвучки × плеєри тайтлу, у тому ж порядку й з тими ж назвами, що для IMDb id. Кожен каталог вимикається на `/configure` (`no-new`, `no-popular`, `no-ongoing`, `no-top`, `no-movies`, `no-search`). Дані — з відкритого API сайту (`/api/anime` з фільтрами, `/api/anime-update/recently-updated`, `/api/stats/anime/popular`, `/api/anime/<slug>`, `/api/anime/<slug>/episodes-info`, `/api/genre`), код — `stremio/animeon-catalog.js`. Кеш: рядки 20 хв, пошук 10 хв, картки 3 год. Постери — прямі посилання на AnimeON (віддаються без Referer).
 
 Код — у `stremio/`: Node ≥ 20 без npm-залежностей, `online.js` підключається через `require`, логіка рушія не дублюється.
 
