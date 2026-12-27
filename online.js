@@ -23,7 +23,12 @@
     end: 10971,
     key: 'fx2tEm9pZTJAzS8Y0kcbjztq77XON1tA/rK/FcL1BA4='
   };
-  var PLAYER_RANK = { Ashdi: 1, Moon: 2, Fenix: 3 };
+  /* Порядок плеєрів залежить від платформи (обирає install через setPlayerOrder):
+     у браузері й на iOS Moon перший — 1080p, без реклами, CDN сам дає CORS для сторінки;
+     на Android Ashdi перший — CDN Moon за перевіркою Cloudflare, нативний плеєр отримає 403.
+     Без Lampa (Node, тести рушія) — порядок Android. */
+  var PLAYER_ORDER_ANDROID = ['Ashdi', 'Moon', 'Fenix'];
+  var PLAYER_ORDER_WEB = ['Moon', 'Ashdi', 'Fenix'];
   /* Спільний конфіг джерел. engine: 'animeon' — власний API, 'dle' — спільний DLE-рушій.
      Відмінності сайтів задаються полями, а не окремими парсерами:
        mirrors   — запасні адреси, якщо основна не відповідає (мережева помилка);
@@ -570,11 +575,15 @@
     return 'iframe';
   }
 
-  /* Через вбудований проксі (український/болгарський IP) Ashdi відповідає, тож порядок той самий. */
-  var PROXY_RANK = { Ashdi: 1, Moon: 2, Fenix: 3 };
-  var proxyMode = false;
+  var playerOrder = function () {
+    return PLAYER_ORDER_ANDROID;
+  };
+  function setPlayerOrder(fn) {
+    playerOrder = fn;
+  }
   function playerRank(name) {
-    return (proxyMode ? PROXY_RANK : PLAYER_RANK)[name] || 9;
+    var i = playerOrder().indexOf(name);
+    return i < 0 ? 9 : i + 1;
   }
 
   function BitReader(bytes, bitStart) {
@@ -2817,7 +2826,6 @@
     function lampaFetchText(url, options) {
       options = options || {};
       if (builtinProxy() && typeof XMLHttpRequest !== 'undefined') {
-        proxyMode = true;
         return proxyFetch(url, options);
       }
       var target = applyProxy(url);
@@ -2940,6 +2948,11 @@
         return false;
       }
     }
+
+    /* Платформу перевіряємо на кожному виклику: Lampa.Platform може визначитися пізніше. */
+    setPlayerOrder(function () {
+      return isAndroid() ? PLAYER_ORDER_ANDROID : PLAYER_ORDER_WEB;
+    });
 
     /* iOS/iPadOS (Safari, PWA, WebView): запуск відео лише в межах жесту користувача. */
     function needsGesture() {
@@ -3528,6 +3541,7 @@
       function updateFilter() {
         var items = [];
         var chosen = [];
+        var tail = [];
         if (view.results && view.results.length > 1) {
           var labels = [];
           var r;
@@ -3545,6 +3559,7 @@
             items.push(group('season', 'Сезон', sl, view.seasonIdx));
           }
           if (season && season.season && !film) chosen.push('Сезон: ' + season.season);
+          if (season && film) addPlayerGroup(items, tail, dlePlayers(season, null, true));
           if (season && !film) {
             var vl = [];
             var v;
@@ -3553,6 +3568,7 @@
             var voice = season.voices[view.voiceIdx] || season.voices[0];
             if (voice) {
               chosen.push(voice.name);
+              addPlayerGroup(items, tail, dlePlayers(season, voice, false));
               if (voice.episodes.length > 100) {
                 var eps = voice.episodes;
                 var pl = rangeLabels(eps.length, function (p) {
@@ -3572,6 +3588,10 @@
           for (a = 0; a < view.voices.length; a++) al.push(voiceLabel(view.voices[a]));
           if (view.voices.length > 1) items.push(group('voice', 'Озвучка', al, view.voiceIdx));
           if (!view.film) chosen.push(al[view.voiceIdx] || al[0]);
+          var cv = view.voices[view.voiceIdx] || view.voices[0];
+          addPlayerGroup(items, tail, cv.players.map(function (p) {
+            return { name: p.name, label: p.name + (p.episodesCount ? ' · ' + p.episodesCount + ' сер.' : '') };
+          }));
           if (view.total > 100) {
             var total = view.total;
             var ranges = rangeLabels(total, function (p) {
@@ -3584,9 +3604,105 @@
           }
         }
         items.push({ title: 'Інший запит', subtitle: manual ? queries[0] : '', stype: 'query' });
+        chosen = chosen.concat(tail);
         filter.set('filter', items);
         filter.chosen('filter', chosen.length ? [chosen.join(' · ')] : []);
         refreshSort();
+      }
+
+      /* ---------- Вибір плеєра: «Авто» або конкретний (обраний перший, решта — запас) ---------- */
+
+      function addPlayerGroup(items, tail, players) {
+        if (!players.length) return;
+        var labels = ['Авто'];
+        var idx = 0;
+        var i;
+        for (i = 0; i < players.length; i++) {
+          labels.push(players[i].label);
+          if (players[i].name === view.playerPref) idx = i + 1;
+        }
+        if (players.length > 1 || idx) {
+          var g = group('player', 'Плеєр', labels, idx);
+          for (i = 0; i < players.length; i++) g.items[i + 1].player = players[i].name;
+          items.push(g);
+        }
+        if (idx) tail.push(players[idx - 1].name);
+      }
+
+      /* Плеєри DLE: для серіалу — плеєри озвучки з кількістю серій, для фільму — усі озвучки разом. */
+      function dlePlayers(season, voice, film) {
+        var names = [];
+        var v;
+        var p;
+        var voices = film ? season.voices : [voice];
+        for (v = 0; v < voices.length; v++) for (p = 0; p < voices[v].players.length; p++) if (names.indexOf(voices[v].players[p]) < 0) names.push(voices[v].players[p]);
+        names = orderPlayers(names, '', function (n) {
+          return n;
+        });
+        return names.map(function (n) {
+          if (film) return { name: n, label: n };
+          var count = 0;
+          var e;
+          for (e = 0; e < voice.episodes.length; e++) if (episodeHasPlayer(voice.episodes[e], n)) count++;
+          return { name: n, label: n + ' · ' + count + ' сер.' };
+        });
+      }
+
+      function episodeHasPlayer(ep, name) {
+        var i;
+        for (i = 0; i < (ep.sources || []).length; i++) if (ep.sources[i].player === name) return true;
+        return false;
+      }
+
+      /* Порядок платформи (playerRank), обраний плеєр — першим; стабільно для однакових. */
+      function orderPlayers(list, pref, nameOf) {
+        var decorated = list.map(function (x, i) {
+          return { x: x, i: i, r: pref && nameOf(x) === pref ? 0 : playerRank(nameOf(x)) };
+        });
+        decorated.sort(function (a, b) {
+          return a.r - b.r || a.i - b.i;
+        });
+        return decorated.map(function (d) {
+          return d.x;
+        });
+      }
+
+      function playerNameOf(p) {
+        return p.name;
+      }
+
+      function sourcePlayerOf(src) {
+        return src.player;
+      }
+
+      function streamPlayer(stream) {
+        return stream && (stream.via || stream.player) || '';
+      }
+
+      /* Серія DLE з джерелами в порядку резолву для обраного плеєра. */
+      function orderedEpisode(ep, pref) {
+        var copy = {};
+        var k;
+        for (k in ep) if (ep.hasOwnProperty(k)) copy[k] = ep[k];
+        copy.sources = orderPlayers(ep.sources || [], pref, sourcePlayerOf);
+        return copy;
+      }
+
+      function findPlayer(voice, name) {
+        var i;
+        if (name) for (i = 0; i < voice.players.length; i++) if (voice.players[i].name === name) return voice.players[i];
+        return null;
+      }
+
+      /* Список серій AnimeON — за обраним плеєром, в «Авто» — за плеєром з найбільшою кількістю серій. */
+      function listPlayerFor(voice) {
+        return findPlayer(voice, view.playerPref) || bestListPlayer(voice.players);
+      }
+
+      /* Обраний плеєр не дав потоку — кажемо, через що граємо. */
+      function fallbackNotice(pref, stream, available) {
+        var actual = streamPlayer(stream);
+        if (pref && available && actual && actual !== pref && !stream.external) noty(pref + ' недоступний, граю через ' + actual);
       }
 
       /* ---------- Порожньо / помилка: заглушка в стилі online-empty ---------- */
@@ -3846,6 +3962,7 @@
           var c = sourceChoice();
           view.voiceIdx = indexByName(voices, c.voice);
           view.film = animeonFilm(item);
+          view.playerPref = c.player || '';
           var w = watched();
           view.page = 0;
           if (w && w.source === source.id && w.episode && w.voice === voices[view.voiceIdx].name) view.page = Math.floor((Number(w.episode) - 1) / 100);
@@ -3869,7 +3986,8 @@
         var i;
         for (i = 0; i < view.voices.length; i++) {
           (function (voice) {
-            var player = bestListPlayer(voice.players);
+            var pref = view.playerPref;
+            var player = listPlayerFor(voice);
             var eps = null;
             list.push({
               title: item.title || title,
@@ -3879,18 +3997,19 @@
               voice: voice.name,
               image: movie.backdrop_path ? tmdbImage(movie.backdrop_path) : item.poster,
               time: movie.runtime ? secondsToTime(movie.runtime * 60) : '',
-              info: [voiceLabel(voice), player.name],
+              info: [voiceLabel(voice)],
+              player: orderPlayers(voice.players, pref, playerNameOf)[0].name,
               hash: animeonHash(item, { episode: 1 }),
-              key: animeonKey(item, voice, { episode: 'film' }),
+              key: animeonKey(item, voice, { episode: 'film' }, pref),
               resolve: function () {
                 return client().episodes(item.id, player.id, voice.id, 0, 100).then(function (page) {
                   if (!page.episodes.length) throw error('Відео не знайдено', 404);
                   eps = page.episodes;
-                  return resolveAnimeon(item, voice, player, eps[0]);
+                  return resolveAnimeon(item, voice, player, eps[0], pref);
                 });
               },
               launch: function (stream) {
-                launchAnimeon(item, voice, player, eps || [{ episode: 1 }], 0, stream);
+                launchAnimeon(item, voice, player, eps || [{ episode: 1 }], 0, stream, pref);
               }
             });
           })(view.voices[i]);
@@ -3901,8 +4020,10 @@
 
       function loadAnimeonPage(item, t) {
         var voice = view.voices[view.voiceIdx] || view.voices[0];
-        var player = bestListPlayer(voice.players);
-        var known = maxEpisodes(voice);
+        var pref = view.playerPref;
+        var player = listPlayerFor(voice);
+        var first = orderPlayers(voice.players, pref, playerNameOf)[0].name;
+        var known = findPlayer(voice, pref) ? player.episodesCount || maxEpisodes(voice) : maxEpisodes(voice);
         var skip = (view.page || 0) * 100;
         if (known && skip >= known) {
           view.page = 0;
@@ -3929,14 +4050,15 @@
                 episode: n,
                 voice: voice.name,
                 image: ep.poster || '',
-                info: [voiceLabel(voice), player.name],
+                info: [voiceLabel(voice)],
+                player: first,
                 hash: animeonHash(item, ep),
-                key: animeonKey(item, voice, ep),
+                key: animeonKey(item, voice, ep, pref),
                 resolve: function () {
-                  return resolveAnimeon(item, voice, player, ep);
+                  return resolveAnimeon(item, voice, player, ep, pref);
                 },
                 launch: function (stream) {
-                  launchAnimeon(item, voice, player, eps, index, stream);
+                  launchAnimeon(item, voice, player, eps, index, stream, pref);
                 }
               });
             })(eps[i], i);
@@ -3963,6 +4085,7 @@
           var wantSeason = c.season;
           if (w && w.source === source.id && w.season) wantSeason = w.season;
           view.dle = page;
+          view.playerPref = c.player || '';
           view.seasonIdx = 0;
           var s;
           for (s = 0; s < page.tree.length; s++) if (wantSeason !== undefined && page.tree[s].season === wantSeason) view.seasonIdx = s;
@@ -4019,6 +4142,7 @@
 
       function drawDle(t) {
         var src = source;
+        var pref = view.playerPref;
         var page = view.dle;
         var season = page.tree[view.seasonIdx] || page.tree[0];
         updateFilter();
@@ -4035,15 +4159,16 @@
                 voice: voice.name,
                 image: movie.backdrop_path ? tmdbImage(movie.backdrop_path) : page.poster,
                 time: movie.runtime ? secondsToTime(movie.runtime * 60) : '',
-                info: [voice.name, voice.players.join(', ')],
+                info: [voice.name],
+                player: (orderedEpisode(voice.episodes[0], pref).sources[0] || {}).player || voice.players[0] || '',
                 quality: page.year || '',
                 hash: timelineHash(page, season, voice.episodes[0]),
-                key: dleKey(src, page, season, voice, voice.episodes[0]),
+                key: dleKey(src, page, season, voice, voice.episodes[0], pref),
                 resolve: function () {
-                  return dleClient(src).play(voice.episodes[0], page.url);
+                  return dleClient(src).play(orderedEpisode(voice.episodes[0], pref), page.url);
                 },
                 launch: function (stream) {
-                  launchDle(src, page, season, voice, voice.episodes, 0, stream);
+                  launchDle(src, page, season, voice, voice.episodes, 0, stream, pref);
                 }
               });
             })(season.voices[f]);
@@ -4071,14 +4196,15 @@
                 image: ep.poster || (te && te.still_path ? tmdbImage(te.still_path) : ''),
                 time: te && te.runtime ? secondsToTime(te.runtime * 60) : '',
                 rate: te && te.vote_average ? parseFloat(te.vote_average).toFixed(1) : '',
-                info: [voice.name, voice.players.join(', ')],
+                info: [voice.name],
+                player: (orderedEpisode(ep, pref).sources[0] || {}).player || '',
                 hash: timelineHash(page, season, ep),
-                key: dleKey(src, page, season, voice, ep),
+                key: dleKey(src, page, season, voice, ep, pref),
                 resolve: function () {
-                  return dleClient(src).play(ep, page.url);
+                  return dleClient(src).play(orderedEpisode(ep, pref), page.url);
                 },
                 launch: function (stream) {
-                  launchDle(src, page, season, voice, voice.episodes, index, stream);
+                  launchDle(src, page, season, voice, voice.episodes, index, stream, pref);
                 }
               });
             })(slice[i], offset + i);
@@ -4115,6 +4241,7 @@
         if (entry.rate) info.push(tpl('uas_prestige_rate', { rate: esc(entry.rate) }).prop('outerHTML') || '');
         var i;
         for (i = 0; i < entry.info.length; i++) if (entry.info[i]) info.push('<span>' + esc(entry.info[i]) + '</span>');
+        if (entry.player) info.push('<span class="uas_player">' + esc(entry.player) + '</span>');
         var el = tpl('uas_prestige_full', {
           title: esc(entry.title),
           time: esc(time),
@@ -4152,7 +4279,10 @@
         if (tl && Number(tl.percent) >= 90) image.append('<div class="online-prestige__viewed">' + viewedIcon() + '</div>');
         entry.el = el;
         if (entry.key) el.attr('data-uas-key', entry.key);
-        if (entry.key && streamCache.get(entry.key) && needsGesture()) markReady(entry);
+        if (entry.key && streamCache.get(entry.key)) {
+          markActual(entry, streamCache.get(entry.key));
+          if (needsGesture()) markReady(entry);
+        }
         el.on('hover:enter', function () {
           enter(entry);
         });
@@ -4168,6 +4298,13 @@
 
       var prefetchQueue = [];
       var prefetchBusy = 0;
+
+      /* Мета-рядок картки: плеєр, який фактично дав потік. */
+      function markActual(entry, stream) {
+        var name = streamPlayer(stream);
+        if (!entry || !entry.el || !name || stream.external) return;
+        entry.el.find('.uas_player').text(name);
+      }
 
       function markReady(entry) {
         if (!entry || !entry.el || entry.el.hasClass('uas_ready')) return;
@@ -4198,8 +4335,10 @@
           if (streamCache.get(job.key) || streamPending[job.key]) continue;
           prefetchBusy++;
           (function (job) {
-            fetchStream(job.key, job.resolve).then(function () {
-              if (!destroyed && needsGesture()) markReady(job);
+            fetchStream(job.key, job.resolve).then(function (stream) {
+              if (destroyed) return;
+              markActual(job, stream);
+              if (needsGesture()) markReady(job);
             }, function (err) {
               debug('префетч', err && err.message);
             }).then(function () {
@@ -4232,6 +4371,7 @@
       function startEntry(entry) {
         var hit = streamCache.get(entry.key);
         if (hit) {
+          markActual(entry, hit);
           entry.launch(hit);
           return;
         }
@@ -4241,6 +4381,7 @@
         fetchStream(entry.key, entry.resolve).then(alive(function (stream) {
           entry.waiting = false;
           loadStop();
+          markActual(entry, stream);
           if (needsGesture()) {
             markReady(entry);
             noty('Відео готове — натисніть ще раз');
@@ -4364,16 +4505,17 @@
         });
       }
 
-      function animeonKey(item, voice, ep) {
-        return ['animeon', client().host, item.id, voice.id, ep.episode || ep.id].join('|');
+      /* Ключ кешу враховує порядок плеєрів (платформа + обраний), тож зміна вибору не бере старий потік. */
+      function animeonKey(item, voice, ep, pref) {
+        var order = orderPlayers(voice.players, pref, playerNameOf).map(playerNameOf).join('>');
+        return ['animeon', client().host, item.id, voice.id, ep.episode || ep.id, order].join('|');
       }
 
-      /* Потік серії AnimeON: плеєри озвучки по черзі (Ashdi → Moon → Fenix), перший прямий потік. */
-      function resolveAnimeon(item, voice, listPlayer, ep) {
+      /* Потік серії AnimeON: обраний плеєр, далі решта в порядку платформи
+         (браузер/iOS: Moon → Ashdi → Fenix, Android: Ashdi → Moon → Fenix); перший прямий потік. */
+      function resolveAnimeon(item, voice, listPlayer, ep, pref) {
         voice._listPlayer = listPlayer;
-        var order = voice.players.slice().sort(function (a, b) {
-          return playerRank(a.name) - playerRank(b.name);
-        });
+        var order = orderPlayers(voice.players, pref, playerNameOf);
         function step(playerIndex, lastExternal) {
           if (playerIndex >= order.length) {
             if (lastExternal) return Promise.resolve(lastExternal);
@@ -4391,6 +4533,7 @@
                 referer: client().host + '/'
               });
             }).then(function (stream) {
+              if (stream) stream.via = player.name;
               if (stream && stream.url && !stream.external) return stream;
               return step(playerIndex + 1, stream && stream.url ? stream : lastExternal);
             }, function (err) {
@@ -4446,9 +4589,10 @@
       }
 
       /* Синхронний запуск готового потоку AnimeON + плейлист серій + префетч наступної. */
-      function launchAnimeon(item, voice, listPlayer, episodes, index, stream) {
+      function launchAnimeon(item, voice, listPlayer, episodes, index, stream, pref) {
         var current = episodes[index];
         if (!current || !stream) return;
+        fallbackNotice(pref, stream, !!findPlayer(voice, pref));
         if (stream.external) noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
         var file = streamToFile(stream, item.title + ' — Серія ' + current.episode + ' · ' + voice.name);
         var tl = timelineView(animeonHash(item, current));
@@ -4461,8 +4605,8 @@
               playlist.push(file);
               return;
             }
-            playlist.push(playlistCell(item.title + ' — Серія ' + ep.episode, animeonHash(item, ep), animeonKey(item, voice, ep), function () {
-              return resolveAnimeon(item, voice, listPlayer, ep);
+            playlist.push(playlistCell(item.title + ' — Серія ' + ep.episode, animeonHash(item, ep), animeonKey(item, voice, ep, pref), function () {
+              return resolveAnimeon(item, voice, listPlayer, ep, pref);
             }));
           })(episodes[i], i);
         }
@@ -4470,9 +4614,9 @@
         var next = episodes[index + 1];
         if (next) {
           prefetch({
-            key: animeonKey(item, voice, next),
+            key: animeonKey(item, voice, next, pref),
             resolve: function () {
-              return resolveAnimeon(item, voice, listPlayer, next);
+              return resolveAnimeon(item, voice, listPlayer, next, pref);
             }
           });
         }
@@ -4493,12 +4637,18 @@
          тож у браузері й на iOS плеєр Lampa (hls.js або <video crossorigin>) їх не бере.
          Там ведемо HLS через вбудований проксі: він переписує плейлисти й віддає сегменти з CORS *.
          На Android нативний плеєр CORS не перевіряє — грає напряму. */
+      /* Moon навпаки: CDN (*.mooncdn.*) за перевіркою Cloudflare пропускає справжній браузер
+         і сам віддає CORS — у браузері й на iOS грає напряму. Нативний плеєр Android
+         (okhttp/ExoPlayer) отримає 403, тож там Moon іде через вбудований проксі. */
       function playUrl(url) {
         url = String(url || '');
-        if (!url || isAndroid() || !builtinProxy()) return url;
-        if (!/^https?:\/\/([a-z0-9-]+\.)*ashdi\.vip\//i.test(url)) return url;
-        if (!/\.m3u8(\?|$)/i.test(url)) return url;
-        return DEFAULT_PROXY + '?url=' + encodeURIComponent(url) + '&hls=1';
+        if (!url || !builtinProxy() || !/\.m3u8(\?|$)/i.test(url)) return url;
+        var host = hostOf(url);
+        var ashdi = /(^|\.)ashdi\.vip$/i.test(host);
+        var moon = /(^|\.)moon(anime|cdn)\.[a-z]+$/i.test(host);
+        if (ashdi && !isAndroid()) return DEFAULT_PROXY + '?url=' + encodeURIComponent(url) + '&hls=1';
+        if (moon && isAndroid()) return DEFAULT_PROXY + '?url=' + encodeURIComponent(url) + '&hls=1';
+        return url;
       }
 
       function streamToFile(stream, name) {
@@ -4516,14 +4666,16 @@
         return file;
       }
 
-      function dleKey(src, page, season, voice, ep) {
-        return ['dle', src.id, page.url, season.season || 0, voice.name, ep.episode || ep.title].join('|');
+      function dleKey(src, page, season, voice, ep, pref) {
+        var order = orderedEpisode(ep, pref).sources.map(sourcePlayerOf).join('>');
+        return ['dle', src.id, page.url, season.season || 0, voice.name, ep.episode || ep.title, order].join('|');
       }
 
       /* Синхронний запуск готового потоку DLE + плейлист серій + префетч наступної. */
-      function launchDle(src, page, season, voice, episodes, index, stream) {
+      function launchDle(src, page, season, voice, episodes, index, stream, pref) {
         var current = episodes[index];
         if (!current || !stream) return;
+        fallbackNotice(pref, stream, episodeHasPlayer(current, pref));
         function nameOf(ep) {
           return page.title + (season.season ? ' · S' + season.season : '') + (ep.episode ? ' — Серія ' + ep.episode : '') + ' · ' + voice.name;
         }
@@ -4540,8 +4692,8 @@
                 playlist.push(file);
                 return;
               }
-              playlist.push(playlistCell(nameOf(ep), timelineHash(page, season, ep), dleKey(src, page, season, voice, ep), function () {
-                return dleClient(src).play(ep, page.url);
+              playlist.push(playlistCell(nameOf(ep), timelineHash(page, season, ep), dleKey(src, page, season, voice, ep, pref), function () {
+                return dleClient(src).play(orderedEpisode(ep, pref), page.url);
               }));
             })(episodes[i], i);
           }
@@ -4550,9 +4702,9 @@
         var next = episodes[index + 1];
         if (next) {
           prefetch({
-            key: dleKey(src, page, season, voice, next),
+            key: dleKey(src, page, season, voice, next, pref),
             resolve: function () {
-              return dleClient(src).play(next, page.url);
+              return dleClient(src).play(orderedEpisode(next, pref), page.url);
             }
           });
         }
@@ -4599,6 +4751,9 @@
             saveSourceChoice({ voice: tree[view.seasonIdx].voices[b.index].name });
           } else if (a.stype === 'page') {
             view.offset = b.index * 100;
+          } else if (a.stype === 'player') {
+            view.playerPref = b.player || '';
+            saveSourceChoice({ player: view.playerPref });
           } else return;
           t = ++token;
           drawDle(t);
@@ -4612,6 +4767,10 @@
             saveSourceChoice({ voice: view.voices[b.index].name });
           } else if (a.stype === 'page') {
             view.page = b.index;
+          } else if (a.stype === 'player') {
+            view.playerPref = b.player || '';
+            view.page = 0;
+            saveSourceChoice({ player: view.playerPref });
           } else return;
           t = ++token;
           if (view.film) drawAnimeonFilm(item);

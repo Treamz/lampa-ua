@@ -850,6 +850,8 @@ function testOnePiece() {
         }, 90000);
       }).then(function (file) {
         check('натискання серії → Lampa.Player.play з m3u8', /\.m3u8/i.test(file.url), short(file.url));
+        check('(а) браузер: перша серія грає Moon напряму (moonanime, без проксі)', /^https:\/\/[^\/]*moon(anime|cdn)\./i.test(file.url) && file.url.indexOf('lampa-ua-proxy') < 0, short(file.url));
+        check('(а) мета-рядок картки показує фактичний плеєр Moon', first.find('.uas_player').text() === 'Moon', first.find('.uas_player').text());
         check('у браузері Referer у файлі не передається', !file.headers, JSON.stringify(file.headers || null));
         check('у файлі є timeline з тим самим хешем, що й у картки', file.timeline && first.find('.time-line').attr('data-hash') === file.timeline.hash);
         var pl = log.playlists[log.playlists.length - 1] || [];
@@ -860,6 +862,8 @@ function testOnePiece() {
         check('джерело збережено для картки', saved.source === 'animeon');
         return testPlaylistCell(pl, list).then(function () {
           return testIosGesture(html, list);
+        }).then(function () {
+          return testBrowserAshdi(view);
         }).then(function () {
           return voice;
         });
@@ -887,6 +891,122 @@ function testOnePiece() {
     });
   }, function (e) {
     check('пошук «Ван Піс» завершився', false, e.message);
+    view.comp.destroy();
+  });
+}
+
+/* ---------- Вибір плеєра у «Фільтр» ---------- */
+
+function lastKeyPart(key) {
+  var parts = String(key || '').split('|');
+  return parts[parts.length - 1];
+}
+
+/* Обирає «Плеєр: name» ('' — «Авто») і чекає перемальованого списку з новим порядком у ключі. */
+function choosePlayer(view, name) {
+  var html = view.html;
+  html.find('.filter--filter').trigger('hover:enter');
+  var g = (Select.last.items || []).filter(function (i) {
+    return i.stype === 'player';
+  })[0];
+  if (!g) return Promise.reject(new Error('у «Фільтр» немає пункту «Плеєр»'));
+  var item = g.items.filter(function (i) {
+    return name ? i.player === name : !i.player;
+  })[0];
+  if (!item) return Promise.reject(new Error('немає плеєра ' + name + ' серед: ' + g.items.map(function (i) { return i.title; }).join(', ')));
+  Select.last.onSelect(g);
+  Select.last.onSelect(item);
+  return waitFor(function () {
+    if (view.comp.activity.loading) return null;
+    var c = cards(html).eq(0);
+    var k = c.attr('data-uas-key');
+    if (!k) return null;
+    if (name && lastKeyPart(k).indexOf(name) !== 0) return null;
+    return { card: c, labels: g.items.map(function (i) { return i.title; }) };
+  }, 60000);
+}
+
+function clickAndWait(cardEl) {
+  var players = log.players.length;
+  cardEl.trigger('hover:enter');
+  return waitFor(function () {
+    return log.players.length > players ? log.players[log.players.length - 1] : null;
+  }, 90000);
+}
+
+function proxiedHls(url, hostRe) {
+  var m = /^https:\/\/lampa-ua-proxy\.treamz\.me\/\?url=([^&]+)&hls=1$/.exec(String(url));
+  return !!m && hostRe.test(decodeURIComponent(m[1]));
+}
+
+/* (в) вибір «Плеєр: Ashdi» зберігається й змінює URL; (г) Ashdi у браузері — через проксі &hls=1. */
+function testBrowserAshdi(view) {
+  console.log('--- «Плеєр» у фільтрі (браузер)');
+  return choosePlayer(view, 'Ashdi').then(function (r) {
+    var saved = ((Lampa.Storage.get('uas_choice', {})['tmdb:37854'] || {}).by || {}).animeon || {};
+    check('(в) «Фільтр» має пункт «Плеєр»: Авто + плеєри озвучки з кількістю серій', r.labels[0] === 'Авто' && r.labels.length >= 3, r.labels.join(', '));
+    check('(в) вибір «Плеєр: Ashdi» збережено для картки', saved.player === 'Ashdi', JSON.stringify(saved));
+    check('(в) плашка «Фільтр» показує плеєр', / · Ashdi$/.test(view.html.find('.filter--filter > div').text()), view.html.find('.filter--filter > div').text());
+    check('(в) ключ кешу врахував обраний плеєр', lastKeyPart(r.card.attr('data-uas-key')).indexOf('Ashdi') === 0, lastKeyPart(r.card.attr('data-uas-key')));
+    return clickAndWait(r.card).then(function (file) {
+      check('(в)(г) з «Плеєр: Ashdi» у браузері URL — Ashdi через проксі &hls=1', proxiedHls(file.url, /^https:\/\/([a-z0-9-]+\.)*ashdi\.vip\//i), short(file.url));
+      check('(в) мета-рядок картки: Ashdi', r.card.find('.uas_player').text() === 'Ashdi', r.card.find('.uas_player').text());
+    });
+  }).then(function () {
+    return choosePlayer(view, '');
+  }).then(function () {
+    var saved = ((Lampa.Storage.get('uas_choice', {})['tmdb:37854'] || {}).by || {}).animeon || {};
+    check('(в) повернення до «Плеєр: Авто» збережено', saved.player === '', JSON.stringify(saved));
+  }, function (e) {
+    check('(в) вибір плеєра у «Фільтр»', false, e.message + '; noty: ' + log.noty.slice(-2).join(' | '));
+  });
+}
+
+/* (б) Android: Ashdi перший і напряму; «Плеєр: Moon» — через проксі &hls=1. */
+function testAndroid() {
+  console.log('--- Android: порядок плеєрів і проксі Moon');
+  var realIs = Lampa.Platform.is;
+  Lampa.Platform.is = function (p) {
+    return p === 'android';
+  };
+  function restore() {
+    Lampa.Platform.is = realIs;
+  }
+  var movie = { id: 37854, name: 'Ван Піс', original_name: 'One Piece', first_air_date: '1999-10-20', number_of_seasons: 22, source: 'tmdb' };
+  /* Попередній сценарій міг лишити іншу озвучку (лише Fenix) — повертаємо Togarashi, «Авто». */
+  var all = Lampa.Storage.get('uas_choice', {});
+  var c = all['tmdb:37854'] || {};
+  c.source = 'animeon';
+  c.by = c.by || {};
+  c.by.animeon = c.by.animeon || {};
+  c.by.animeon.voice = 'Togarashi';
+  c.by.animeon.player = '';
+  all['tmdb:37854'] = c;
+  Lampa.Storage.set('uas_choice', all);
+  var view = open(movie);
+  var html = view.html;
+  return waitFor(function () {
+    return settled(view) && cards(html).length;
+  }, 120000).then(function () {
+    var first = cards(html).eq(0);
+    check('(б) Android: у ключі й мета-рядку Ashdi перший', lastKeyPart(first.attr('data-uas-key')).indexOf('Ashdi') === 0 && first.find('.uas_player').text() === 'Ashdi', lastKeyPart(first.attr('data-uas-key')));
+    return clickAndWait(first);
+  }).then(function (file) {
+    check('(б) Android: перша серія грає Ashdi напряму', /^https:\/\/([a-z0-9-]+\.)*ashdi\.vip\/.*\.m3u8/i.test(file.url), short(file.url));
+    check('(б) Android: Referer для нативного плеєра лишився', !!(file.headers && file.headers.Referer), JSON.stringify(file.headers || null));
+    return choosePlayer(view, 'Moon');
+  }).then(function (r) {
+    check('(б) Android: «Плеєр: Moon» у плашці фільтра', / · Moon$/.test(html.find('.filter--filter > div').text()), html.find('.filter--filter > div').text());
+    return clickAndWait(r.card);
+  }).then(function (file) {
+    check('(б) Android: Moon іде через lampa-ua-proxy.treamz.me/?url=…&hls=1', proxiedHls(file.url, /^https:\/\/([a-z0-9-]+\.)*moon(anime|cdn)\./i), short(file.url));
+    return choosePlayer(view, '');
+  }).then(function () {
+    restore();
+    view.comp.destroy();
+  }, function (e) {
+    check('(б) Android: сценарій', false, e.message + '; noty: ' + log.noty.slice(-2).join(' | '));
+    restore();
     view.comp.destroy();
   });
 }
@@ -1029,7 +1149,7 @@ function testHarryPotter() {
 
 testBoot();
 testButton();
-testOnePiece().then(testHarryPotter).then(function () {
+testOnePiece().then(testAndroid).then(testHarryPotter).then(function () {
   console.log(failed ? 'FAIL: ' + failed : 'PASS: усе');
   process.exit(failed ? 1 : 0);
 }, function (e) {
