@@ -1,2 +1,5 @@
 .vps-secret
 vps/.env
+stremio/.env
+.env
+stremio/worker/.wrangler/

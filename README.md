@@ -12,6 +12,24 @@
 4. Увімкніть плагін і перезапустіть Lampa, якщо кнопка не з'явилась одразу.
 5. Відкрийте картку. Кнопка **Українські джерела** стоїть перед торентами або в кінці ряду кнопок. Чужі кнопки й налаштування плагін не чіпає.
 
+## Аддон для Stremio і Nuvio
+
+Ті самі джерела є аддоном Stremio (Nuvio підтримує аддони Stremio):
+
+- **[Встановити в Stremio](stremio://ua-stremio.treamz.me/manifest.json)** — `stremio://ua-stremio.treamz.me/manifest.json`
+- адреса маніфесту для Nuvio та інших клієнтів: `https://ua-stremio.treamz.me/manifest.json`
+- вибір джерел: <https://ua-stremio.treamz.me/configure> (адреса стає `https://ua-stremio.treamz.me/animeon,uafilm/manifest.json`)
+
+Код — у `stremio/`: Node ≥ 20 без npm-залежностей, `online.js` підключається через `require`, логіка рушія не дублюється.
+
+- **Назви.** IMDb id → TMDB (`/find`, українська й англійська назви, оригінал, рік, абсолютний номер серії для аніме з наскрізною нумерацією) плюс українська назва з Вікіданих. Ключ TMDB — змінна `TMDB_API_KEY` (лише в `.env`, не в репозиторії); без ключа або якщо TMDB не відповів — Cinemeta (англійська назва) і Вікідані. `kitsu:` id (аніме-каталоги) — назви з Kitsu.
+- **Пошук і вибір** — ті самі `searchAll`/`rankResults`/`rankDle`, що в плагіні (укр → англ → оригінал, збіг за роком). Тайтл з іншим роком (рімейк, ігровий серіал) пропускається.
+- **`/stream`** не резолвить потоки: повертає озвучки й плеєри («AnimeON · Рідний Голос · Moon»), а `url` кожного — `/play/{token}` (base64url JSON). Усі джерела паралельно, ~8 с на запит — що встигли, те віддали; решта доходить у кеш (пошук, сторінки, потоки — у пам'яті з TTL). Порядок: Ashdi, потім Moon, потім Fenix та інші.
+- **`/play/{token}`** при відкритті резолвить потік і віддає 302 на `m3u8`. Ashdi, Fenix, HDVB, Zetvideo — напряму (`notWebReady`). Moon — через HLS-проксі `lampa-ua-proxy.treamz.me/?url=…&hls=1`, бо CDN Moon за перевіркою Cloudflare і нативний плеєр отримає 403. Iframe без прямого потоку як потік не віддається.
+- **Де працює.** Контейнер на VPS (`/opt/lampa-ua-stremio`, Traefik): AnimeON, Ashdi й AniTube блокують адреси Cloudflare, тому сайти треба відкривати з VPS. Публічна адреса `ua-stremio.treamz.me` — Cloudflare Worker (`stremio/worker/`), який лише пересилає запити на VPS; адреса VPS — секрет Worker'а `VPS_URL`.
+- **Деплой:** `UA_VPS=user@host stremio/deploy.sh` (на VPS має бути `/opt/lampa-ua-stremio/.env` з `STREMIO_HOST`, `PUBLIC_URL`, `TMDB_API_KEY`); Worker: `cd stremio/worker && npx wrangler deploy`.
+- **Перевірка:** `node stremio/test.js` (локальний сервер), `UA_STREMIO_URL=https://ua-stremio.treamz.me node stremio/test.js` (розгорнутий).
+
 ## Джерела
 
 Стан перевірено 24.12.2026 скриптом `scripts/test-sources.js` з мережі поза Україною (Іспанія).

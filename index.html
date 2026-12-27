@@ -21,6 +21,11 @@
   .ok { color: #6ee7a0; }
   .part { color: #f2c14e; }
   .no { color: #f27a7a; }
+  h2 { font-size: 22px; margin: 40px 0 4px; }
+  p.hint { color: #9aa3b2; font-size: 14px; margin: 10px 0 0; }
+  p.hint a { color: #7cc4ff; }
+  a.btn { display: inline-block; margin: 8px 0 12px; padding: 12px 18px; border-radius: 10px; background: #3d6b93; color: #fff; text-decoration: none; font-weight: 500; }
+  a.btn:hover { background: #4a80ad; }
 </style>
 </head>
 <body>
@@ -48,6 +53,12 @@
     <tr><td>Eneyida</td><td class="part">лише з українського IP</td></tr>
     <tr><td>UAKino</td><td class="no">не перевірено (домен заблоковано)</td></tr>
   </table>
+
+  <h2>Stremio і Nuvio</h2>
+  <p>Ті самі джерела — аддоном Stremio (Nuvio теж його бере).</p>
+  <a class="btn" href="stremio://ua-stremio.treamz.me/manifest.json">Встановити в Stremio</a>
+  <a class="url" href="https://ua-stremio.treamz.me/manifest.json">https://ua-stremio.treamz.me/manifest.json</a>
+  <p class="hint">Для Nuvio вставте адресу маніфесту в розділі аддонів. Вибрати джерела: <a href="https://ua-stremio.treamz.me/configure">налаштування аддона</a>.</p>
 </main>
 </body>
 </html>

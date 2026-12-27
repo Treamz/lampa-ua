@@ -1,0 +1,6 @@
+.git
+**/.env
+**/.wrangler
+proxy
+scripts
+k.html

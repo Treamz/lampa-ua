@@ -1,0 +1,26 @@
+# VPS: /opt/lampa-ua-stremio — online.js і stremio/ як у репозиторії, .env поруч з online.js.
+# Запуск з каталогу stremio/: docker compose --env-file ../.env up -d --build  (або stremio/deploy.sh)
+# У ../.env: STREMIO_HOST (Traefik-хост, напр. ua-stremio.<ip>.sslip.io), PUBLIC_URL, TMDB_API_KEY.
+name: lampa-ua-stremio
+services:
+  stremio:
+    build:
+      context: ..
+      dockerfile: stremio/Dockerfile
+    image: lampa-ua-stremio:latest
+    restart: unless-stopped
+    env_file: ../.env
+    networks: [addon_torrentio-network]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "2" }
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=addon_torrentio-network
+      - traefik.http.routers.uastremio.entrypoints=websecure
+      - traefik.http.routers.uastremio.rule=Host(`${STREMIO_HOST}`)
+      - traefik.http.routers.uastremio.tls.certresolver=letsencrypt
+      - traefik.http.services.uastremio.loadbalancer.server.port=7010
+networks:
+  addon_torrentio-network:
+    external: true
