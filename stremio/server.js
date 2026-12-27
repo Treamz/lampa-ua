@@ -11,7 +11,8 @@
 
    Змінні середовища:
      PORT (7010), PUBLIC_URL (адреса для посилань /play), TMDB_API_KEY (необов'язково:
-     ключ v3 або токен v4), HLS_PROXY (HLS-проксі для Moon), STREAM_TIMEOUT_MS (8000). */
+     ключ v3 або токен v4), HLS_PROXY (HLS-проксі для Moon), STREAM_TIMEOUT_MS (8000),
+     UA_PROXY_URL (необов'язково: HTTP-проксі з українським IP для UASerials/UAKino/HDVB, egress.js). */
 'use strict';
 
 var http = require('http');
@@ -27,6 +28,10 @@ var fs = require('fs');
     if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   });
 })();
+
+/* Український вихід для UASerials/UAKino/HDVB (UA_PROXY_URL у .env; без нього — усе напряму). */
+var egress = require('./egress');
+egress.install(process.env.UA_PROXY_URL);
 
 var ua = require(process.env.UA_ONLINE_JS || path.join(__dirname, '..', 'online.js'));
 
@@ -319,6 +324,25 @@ function dleClient(id) {
   return dleClients[id];
 }
 
+function hostName(u) {
+  return (String(u || '').match(/^https?:\/\/([^\/:]+)/i) || [])[1] || '';
+}
+
+/* Гео-відмова джерела (сайт показав лише трейлер, 451/403): ще одна спроба через український
+   вихід — хости джерела на годину йдуть через проксі, клієнт створюється заново, бо в кеші
+   старого лежать сторінки «лише трейлер». Без UA_PROXY_URL — помилка як була. */
+function withGeoRetry(sid, fn) {
+  return fn().then(null, function (err) {
+    if (!err || !(err.geo || err.status === 451 || err.status === 403)) throw err;
+    var src = ua.sourceConfig(sid);
+    var hosts = [dleClient(sid).host(), src.host].concat(src.mirrors || []).map(hostName);
+    if (!egress.preferUa(hosts)) throw err;
+    console.log('egress: ' + src.name + ' — гео-відмова напряму, повтор через український вихід');
+    delete dleClients[sid];
+    return fn();
+  });
+}
+
 function playerRank(name) {
   var i = PLAYER_ORDER.indexOf(name);
   return i < 0 ? 9 : i;
@@ -535,9 +559,11 @@ function dleStreams(sourceId, meta) {
 function sourceEntries(sourceId, ref, meta) {
   var key = 'src:' + sourceId + ':' + ref.kind + ':' + ref.id + ':' + meta.season + ':' + meta.episode + ':' + (meta.serial ? 's' : 'm');
   return memo(key, SOURCE_TTL, function () {
-    var job = sourceId === 'animeon' ? animeonStreams(meta) : dleStreams(sourceId, meta);
+    var job = sourceId === 'animeon' ? animeonStreams(meta) : withGeoRetry(sourceId, function () {
+      return dleStreams(sourceId, meta);
+    });
     return job.then(null, function (err) {
-      /* Гео-блок (UASerials тощо) або «нічого не знайдено» — тихо пропускаємо й кешуємо порожнє;
+      /* Гео-блок, що лишився й після українського виходу, або «нічого не знайдено» — пропускаємо й кешуємо порожнє;
          мережеві збої не кешуємо, щоб наступний запит спробував знову. */
       if (err && (err.geo || err.status === 404 || err.status === 451 || err.status === 403)) return [];
       throw err;
@@ -757,7 +783,11 @@ function apiSearch(p) {
       var key = 'apisearch:' + id + ':' + JSON.stringify([queries, year, serial, manual]);
       var job = memo(key, SOURCE_TTL, function () {
         var src = ua.sourceConfig(id);
-        if (src.engine === 'dle') return dleClient(id).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual });
+        if (src.engine === 'dle') {
+          return withGeoRetry(id, function () {
+            return dleClient(id).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual });
+          });
+        }
         return ua.searchAll(animeonClient, queries, year);
       });
       var PENDING = {};
@@ -880,9 +910,11 @@ function apiDleStream(p) {
   if (!clean.length) return Promise.reject(apiError('Немає джерел для серії', 400));
   var key = 'dle:st:' + sid + ':' + titleUrl + ':' + JSON.stringify(clean);
   return memo(key, PLAY_TTL, function () {
-    var client = dleClient(sid);
-    if (titleUrl) client.ctx.titleUrl = titleUrl;
-    return ua.resolveEpisode(client.ctx, { sources: clean });
+    return withGeoRetry(sid, function () {
+      var client = dleClient(sid);
+      if (titleUrl) client.ctx.titleUrl = titleUrl;
+      return ua.resolveEpisode(client.ctx, { sources: clean });
+    });
   });
 }
 
@@ -912,12 +944,14 @@ function apiDleTitle(p) {
   var host = (url.match(/^https?:\/\/([^\/:]+)/i) || [])[1] || '';
   if (!safeUrl(url) || !(src.hostRe ? src.hostRe.test(host) : host === new URL(src.host).hostname)) return Promise.reject(apiError('Адреса не належить джерелу ' + src.name, 400));
   return memo('dle:title:' + sid + ':' + url, SOURCE_TTL, function () {
-    return dleClient(sid).title(url).then(slimPage);
+    return withGeoRetry(sid, function () {
+      return dleClient(sid).title(url);
+    }).then(slimPage);
   });
 }
 
 function apiRoute(name, p) {
-  if (name === 'health') return Promise.resolve({ ok: true, version: ua.version, tmdb: !!TMDB_KEY });
+  if (name === 'health') return Promise.resolve({ ok: true, version: ua.version, tmdb: !!TMDB_KEY, uaEgress: egress.enabled(), egress: egress.stats });
   if (name === 'search') return apiSearch(p);
   var job = null;
   if (name === 'animeon/translations') job = animeonVoices(p.get('id')).then(function (voices) { return { ok: true, voices: voices }; });
@@ -960,7 +994,7 @@ function esc(s) {
 
 function configurePage(base, enabled) {
   var rows = SOURCES.map(function (s) {
-    var note = s.geo ? ' <span class="note">може працювати лише з українського IP</span>' : '';
+    var note = s.geo ? ' <span class="note">' + (egress.enabled() ? 'через український вихід сервера' : 'може працювати лише з українського IP') + '</span>' : '';
     return '<label><input type="checkbox" value="' + s.id + '"' + (enabled.indexOf(s.id) >= 0 ? ' checked' : '') + '> <b>' + esc(s.name) + '</b> — ' + esc(s.descr) + note + '</label>';
   }).join('\n');
   var all = JSON.stringify(SOURCE_IDS);
@@ -1031,7 +1065,7 @@ function route(req, res) {
       sendJson(res, errorJson(err), 0);
     });
   }
-  if (head === 'health') return sendJson(res, { ok: true, version: ua.version, tmdb: !!TMDB_KEY });
+  if (head === 'health') return sendJson(res, { ok: true, version: ua.version, tmdb: !!TMDB_KEY, uaEgress: egress.enabled() });
   if (head === 'configure') {
     return send(res, 200, configurePage(base, enabled), { 'Content-Type': 'text/html; charset=utf-8' });
   }
