@@ -17,7 +17,7 @@ Deno.serve({ port: 8000 }, async (req) => {
   h.set("Accept", req.headers.get("Accept") ?? "*/*");
   h.set("Accept-Language", "uk-UA,uk;q=0.9,en;q=0.8");
   h.set("Referer", req.headers.get("X-Referer") ?? t.origin + "/");
-  for (const [from, to] of [["X-Origin", "Origin"], ["Content-Type", "Content-Type"], ["X-Requested-With", "X-Requested-With"], ["X-Cookie", "Cookie"]]) {
+  for (const [from, to] of [["Range", "Range"], ["X-Origin", "Origin"], ["Content-Type", "Content-Type"], ["X-Requested-With", "X-Requested-With"], ["X-Cookie", "Cookie"]]) {
     const v = req.headers.get(from);
     if (v) h.set(to, v);
   }
@@ -26,7 +26,7 @@ Deno.serve({ port: 8000 }, async (req) => {
   let r: Response;
   try { r = await fetch(t, init); } catch (e) { return new Response("upstream error: " + (e as Error).message, { status: 502 }); }
   const out = new Headers();
-  for (const k of ["content-type", "cache-control", "last-modified", "etag"]) { const v = r.headers.get(k); if (v) out.set(k, v); }
+  for (const k of ["content-type", "content-length", "content-range", "accept-ranges", "cache-control", "last-modified", "etag"]) { const v = r.headers.get(k); if (v) out.set(k, v); }
   const sc = r.headers.getSetCookie();
   if (sc.length) out.set("X-Set-Cookie", sc.map((c) => c.split(";")[0]).join("; "));
   out.set("X-Final-Url", r.url);

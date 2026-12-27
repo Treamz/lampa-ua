@@ -6,7 +6,7 @@ function cors(h) {
   h.set('Access-Control-Allow-Origin', '*');
   h.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   h.set('Access-Control-Allow-Headers', '*');
-  h.set('Access-Control-Expose-Headers', 'X-Set-Cookie, X-Final-Url, X-Via');
+  h.set('Access-Control-Expose-Headers', 'X-Set-Cookie, X-Final-Url, X-Via, Content-Length, Content-Range, Accept-Ranges');
   return h;
 }
 
@@ -31,6 +31,8 @@ export default {
     if (ct) h.set('Content-Type', ct);
     const xr = req.headers.get('X-Requested-With');
     if (xr) h.set('X-Requested-With', xr);
+    const range = req.headers.get('Range');
+    if (range) h.set('Range', range);
     const cookie = req.headers.get('X-Cookie');
     if (cookie) h.set('Cookie', cookie);
 
@@ -40,7 +42,7 @@ export default {
     // Спершу через VPS: Ashdi й AniTube блокують адреси Cloudflare.
     if (env && env.VPS_URL && env.PROXY_SECRET) {
       const vh = new Headers();
-      for (const k of ['Accept', 'Content-Type', 'X-Requested-With', 'X-Referer', 'X-Origin', 'X-Cookie']) {
+      for (const k of ['Accept', 'Range', 'Content-Type', 'X-Requested-With', 'X-Referer', 'X-Origin', 'X-Cookie']) {
         const v = req.headers.get(k);
         if (v) vh.set(k, v);
       }
@@ -63,7 +65,7 @@ export default {
     }
 
     const out = new Headers();
-    const keep = ['content-type', 'content-length', 'cache-control', 'last-modified', 'etag'];
+    const keep = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'last-modified', 'etag'];
     for (const k of keep) { const v = r.headers.get(k); if (v) out.set(k, v); }
     const vsc = r.headers.get('X-Set-Cookie');
     const sc = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
@@ -71,6 +73,33 @@ export default {
     else if (sc.length) out.set('X-Set-Cookie', sc.map(c => c.split(';')[0]).join('; '));
     out.set('X-Via', via);
     out.set('X-Final-Url', r.headers.get('X-Final-Url') || r.url);
+    // HLS-режим (&hls=1): усі посилання в плейлисті ведемо через цей самий проксі,
+    // бо CDN Ashdi дозволяє CORS лише для ashdi.vip і hls.js не може взяти сегменти.
+    if (u.searchParams.get('hls') === '1' && r.ok) {
+      const ctype = (r.headers.get('content-type') || '').toLowerCase();
+      const text = await r.text();
+      if (text.indexOf('#EXTM3U') === 0 || ctype.indexOf('mpegurl') >= 0) {
+        const base = r.headers.get('X-Final-Url') || r.url || t.toString();
+        const self = u.origin + '/?url=';
+        const wrap = (ref) => {
+          let abs;
+          try { abs = new URL(ref, base).toString(); } catch (e) { return ref; }
+          const isList = /\.m3u8?(\?|$)/i.test(abs) || /mpegurl|manifest/i.test(abs);
+          return self + encodeURIComponent(abs) + (isList ? '&hls=1' : '');
+        };
+        const body = text.split(/\r?\n/).map((line) => {
+          const l = line.trim();
+          if (!l) return line;
+          if (l[0] === '#') return line.replace(/URI="([^"]+)"/g, (m, ref) => 'URI="' + wrap(ref) + '"');
+          return wrap(l);
+        }).join('\n');
+        out.delete('content-length');
+        out.set('content-type', 'application/vnd.apple.mpegurl');
+        out.set('cache-control', 'no-store');
+        return new Response(body, { status: r.status, headers: cors(out) });
+      }
+      return new Response(text, { status: r.status, headers: cors(out) });
+    }
     return new Response(r.body, { status: r.status, headers: cors(out) });
   }
 };

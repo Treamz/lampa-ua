@@ -4489,9 +4489,26 @@
         }
       }
 
+      /* CDN Ashdi віддає сегменти з Access-Control-Allow-Origin: https://ashdi.vip,
+         тож у браузері й на iOS плеєр Lampa (hls.js або <video crossorigin>) їх не бере.
+         Там ведемо HLS через вбудований проксі: він переписує плейлисти й віддає сегменти з CORS *.
+         На Android нативний плеєр CORS не перевіряє — грає напряму. */
+      function playUrl(url) {
+        url = String(url || '');
+        if (!url || isAndroid() || !builtinProxy()) return url;
+        if (!/^https?:\/\/([a-z0-9-]+\.)*ashdi\.vip\//i.test(url)) return url;
+        if (!/\.m3u8(\?|$)/i.test(url)) return url;
+        return DEFAULT_PROXY + '?url=' + encodeURIComponent(url) + '&hls=1';
+      }
+
       function streamToFile(stream, name) {
-        var file = { title: name, url: stream.url };
-        if (stream.quality) file.quality = stream.quality;
+        var file = { title: name, url: playUrl(stream.url) };
+        if (stream.quality && typeof stream.quality === 'object') {
+          var q = {};
+          var qk;
+          for (qk in stream.quality) if (stream.quality.hasOwnProperty(qk)) q[qk] = playUrl(stream.quality[qk]);
+          file.quality = q;
+        } else if (stream.quality) file.quality = stream.quality;
         if (stream.subtitles && stream.subtitles.length) file.subtitles = stream.subtitles;
         /* Referer потрібен лише нативному плеєру Android; у браузері й на iOS заголовок
            для відео не застосовується, а прямі m3u8 Ashdi/Moon віддають CORS *. */
