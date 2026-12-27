@@ -867,9 +867,10 @@ function animeonVoices(id) {
   });
 }
 
-function animeonPage(id, player, translation, skip, take) {
-  return memo('aon:ep:' + [id, player, translation, skip, take].join(':'), SOURCE_TTL, function () {
-    return animeonClient.episodes(id, player, translation, skip, take);
+/* fromStart: фільм у Ashdi/Moon — єдина «серія» з номером 0, без fromStart список порожній. */
+function animeonPage(id, player, translation, skip, take, fromStart) {
+  return memo('aon:ep:' + [id, player, translation, skip, take, fromStart ? 'fs' : ''].join(':'), SOURCE_TTL, function () {
+    return animeonClient.episodes(id, player, translation, skip, take, !!fromStart);
   });
 }
 
@@ -894,8 +895,10 @@ function apiAnimeonStream(p) {
   var listId = p.get('list');
   var pref = p.get('pref') || '';
   var platform = p.get('platform') === 'android' ? 'android' : 'browser';
+  /* film=1: кожен плеєр бере свій єдиний запис зі списку fromStart (Ashdi/Moon — серія 0, Fenix — 1). */
+  var film = p.get('film') === '1';
   if (!id || !translation) return Promise.reject(apiError('Немає id або озвучки', 400));
-  var key = 'aon:st:' + [id, translation, number, pref, platform].join(':');
+  var key = 'aon:st:' + [id, translation, number, pref, platform, film ? 'film' : ''].join(':');
   return memo(key, PLAY_TTL, function () {
     return animeonVoices(id).then(function (voices) {
       var voice = null;
@@ -906,6 +909,16 @@ function apiAnimeonStream(p) {
       var order = orderFor(voice.players, pref, platform);
       function episodeId(player) {
         if (knownId && String(player.id) === String(listId)) return Promise.resolve(knownId);
+        if (film) {
+          return animeonPage(id, player.id, voice.id, 0, 100, true).then(function (page) {
+            if (page.episodes.length === 1) return page.episodes[0].id;
+            var hit = 0;
+            page.episodes.forEach(function (e) {
+              if (!hit && Number(e.episode) === number) hit = e.id;
+            });
+            return hit;
+          });
+        }
         var skip = Math.max(0, Math.floor((number - 1) / 100) * 100);
         return animeonPage(id, player.id, voice.id, skip, 100).then(function (page) {
           var hit = 0;
@@ -1011,7 +1024,7 @@ function apiRoute(name, p) {
   var job = null;
   if (name === 'animeon/translations') job = animeonVoices(p.get('id')).then(function (voices) { return { ok: true, voices: voices }; });
   else if (name === 'animeon/episodes') {
-    job = animeonPage(p.get('id'), p.get('player'), p.get('translation'), Math.max(0, Number(p.get('skip')) || 0), Math.min(100, Number(p.get('take')) || 100)).then(function (page) {
+    job = animeonPage(p.get('id'), p.get('player'), p.get('translation'), Math.max(0, Number(p.get('skip')) || 0), Math.min(100, Number(p.get('take')) || 100), p.get('fromStart') === '1').then(function (page) {
       return { ok: true, page: page };
     });
   } else if (name === 'dle/title') job = apiDleTitle(p).then(function (page) { return { ok: true, page: page }; });

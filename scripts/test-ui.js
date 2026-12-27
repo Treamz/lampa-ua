@@ -1214,6 +1214,53 @@ function testHarryPotter() {
   });
 }
 
+/* ---------- Фільм AnimeON: «Форма голосу» (у Ashdi/Moon єдина «серія» має номер 0) ----------
+   Озвучка «Студія Качур» має Ashdi, Fenix і Moon; список фільму береться з fromStart,
+   тож картка з'являється й грає і в браузері (Moon першим), і на Android (Ashdi першим). */
+function testAnimeonFilm(android) {
+  var label = android ? 'Android' : 'браузер';
+  console.log('--- Фільм AnimeON «Форма голосу» (' + label + ')');
+  var realIs = Lampa.Platform.is;
+  if (android) {
+    Lampa.Platform.is = function (p) {
+      return p === 'android';
+    };
+  }
+  function restore() {
+    Lampa.Platform.is = realIs;
+  }
+  var movie = { id: 378064, title: 'Форма голосу', original_title: '映画 聲の形', release_date: '2016-09-17', runtime: 130, source: 'tmdb' };
+  var all = Lampa.Storage.get('uas_choice', {});
+  all['tmdb:378064'] = { source: 'animeon', ts: Date.now(), by: { animeon: { voice: 'Студія Качур', player: '' } } };
+  Lampa.Storage.set('uas_choice', all);
+  var view = open(movie);
+  var html = view.html;
+  var first = null;
+  return waitFor(function () {
+    return settled(view);
+  }, 120000).then(function () {
+    var list = cards(html);
+    check('фільм AnimeON (' + label + '): відкрито AnimeON, картки озвучок', html.find('.filter--sort > div').text() === 'AnimeON' && list.length > 0, list.length + ' шт.: ' + list.toArray().map(function (n) { return $(n).find('.online-prestige__info').text(); }).join(' | ').slice(0, 160));
+    if (!list.length) throw new Error(emptyBox(html).text().replace(/\s+/g, ' ').slice(0, 160));
+    first = list.eq(0);
+    check('фільм AnimeON (' + label + '): картка — назва фільму, без номера серії', first.find('.online-prestige__title').text().indexOf('Форма голосу') >= 0 && !first.find('.online-prestige__episode-number').length, first.find('.online-prestige__title').text() + ' · ' + first.find('.online-prestige__info').text());
+    return clickAndWait(first);
+  }).then(function (file) {
+    check('фільм AnimeON (' + label + '): Lampa.Player.play з m3u8', /\.m3u8/i.test(file.url), short(file.url));
+    if (android) check('фільм AnimeON (Android): Ashdi першим і напряму', /^https:\/\/([a-z0-9-]+\.)*ashdi\.vip\/.*\.m3u8/i.test(file.url), short(file.url));
+    else check('фільм AnimeON (браузер): Moon першим, напряму', /^https:\/\/[^\/]*moon(anime|cdn)\./i.test(file.url), short(file.url));
+    check('фільм AnimeON (' + label + '): назва в плеєрі без «Серія 0»', file.title.indexOf('Серія 0') < 0, file.title);
+    check('фільм AnimeON (' + label + '): timeline з тим самим хешем, що й у картки', file.timeline && first.find('.time-line').attr('data-hash') === file.timeline.hash);
+  }).then(function () {
+    restore();
+    view.comp.destroy();
+  }, function (e) {
+    check('фільм AnimeON (' + label + '): сценарій', false, e.message + '; noty: ' + log.noty.slice(-2).join(' | '));
+    restore();
+    view.comp.destroy();
+  });
+}
+
 /* ---------- Замір часу: від відкриття компонента до відмальованого списку ---------- */
 
 function timeOpen(label, movie, saved) {
@@ -1254,7 +1301,12 @@ testBoot();
 testButton();
 setupMode().then(function () {
   if (process.env.UAS_BENCH) return bench();
-  return testOnePiece().then(testAndroid).then(testHarryPotter).then(checkMode);
+  if (process.env.UAS_ONLY === 'film') return testAnimeonFilm(false).then(function () { return testAnimeonFilm(true); });
+  return testOnePiece().then(testAndroid).then(testHarryPotter).then(function () {
+    return testAnimeonFilm(false);
+  }).then(function () {
+    return testAnimeonFilm(true);
+  }).then(checkMode);
 }).then(function () {
   stopServer();
   console.log(failed ? 'FAIL: ' + failed : 'PASS: усе');

@@ -8,7 +8,7 @@
 (function (root) {
   'use strict';
 
-  var VERSION = '1.4.0';
+  var VERSION = '1.4.1';
   var UA = 'Mozilla/5.0';
   var TIMEOUT = 20000;
   var CACHE_TTL = 20 * 60 * 1000;
@@ -2953,8 +2953,16 @@
       return 0;
     }
 
-    function episodeIdFor(item, voice, player, number, knownId) {
+    /* film: у фільмів Ashdi/Moon єдина «серія» має номер 0 (у Fenix — 1), тож список береться
+       з fromStart і береться єдиний запис, хоч би який у нього номер. */
+    function episodeIdFor(item, voice, player, number, knownId, film) {
       if (knownId && player === voice._listPlayer) return Promise.resolve(knownId);
+      if (film) {
+        return client().episodes(item.id, player.id, voice.id, 0, 100, true).then(function (page) {
+          var list = page && page.episodes ? page.episodes : [];
+          return list.length === 1 ? list[0].id : findEpisodeId(page, number);
+        });
+      }
       var skip = Math.floor((Number(number) - 1) / 100) * 100;
       if (skip < 0) skip = 0;
       return client().episodes(item.id, player.id, voice.id, skip, 100).then(function (page) {
@@ -2974,7 +2982,7 @@
         }
         var player = order[playerIndex];
         var known = player.id === listPlayer.id ? ep.id : 0;
-        return episodeIdFor(item, voice, player, ep.episode, known).then(function (epId) {
+        return episodeIdFor(item, voice, player, ep.episode, known, !!ep.film).then(function (epId) {
           if (!epId) return step(playerIndex + 1, lastExternal);
           return client().episodeLink(epId).then(function (link) {
             var videoUrl = rewritePlayer(link.videoUrl);
@@ -3159,8 +3167,8 @@
       translations: function (item) {
         return client().translations(item.id);
       },
-      episodes: function (item, player, voice, skip, take) {
-        return client().episodes(item.id, player.id, voice.id, skip, take);
+      episodes: function (item, player, voice, skip, take, fromStart) {
+        return client().episodes(item.id, player.id, voice.id, skip, take, fromStart);
       },
       dleTitle: function (src, url) {
         return dleClient(src).title(url);
@@ -3186,8 +3194,8 @@
           return d.voices || [];
         });
       },
-      episodes: function (item, player, voice, skip, take) {
-        return apiGet('animeon/episodes', { id: item.id, player: player.id, translation: voice.id, skip: skip || 0, take: take || 100 }).then(function (d) {
+      episodes: function (item, player, voice, skip, take, fromStart) {
+        return apiGet('animeon/episodes', { id: item.id, player: player.id, translation: voice.id, skip: skip || 0, take: take || 100, fromStart: fromStart ? 1 : '' }).then(function (d) {
           return d.page;
         });
       },
@@ -3204,6 +3212,7 @@
           episode: ep.episode || 1,
           epid: ep.id || '',
           list: listPlayer ? listPlayer.id : '',
+          film: ep.film ? 1 : '',
           pref: pref || '',
           platform: isAndroid() ? 'android' : 'browser'
         }, SERVER_STREAM_TIMEOUT).then(function (d) {
@@ -3245,11 +3254,11 @@
           return localBackend.translations(item);
         });
       },
-      episodes: function (item, player, voice, skip, take) {
+      episodes: function (item, player, voice, skip, take, fromStart) {
         return withServer(sourceById('animeon'), function () {
-          return serverBackend.episodes(item, player, voice, skip, take);
+          return serverBackend.episodes(item, player, voice, skip, take, fromStart);
         }, function () {
-          return localBackend.episodes(item, player, voice, skip, take);
+          return localBackend.episodes(item, player, voice, skip, take, fromStart);
         });
       },
       dleTitle: function (src, url) {
@@ -4412,15 +4421,27 @@
               player: orderPlayers(voice.players, pref, playerNameOf)[0].name,
               hash: animeonHash(item, { episode: 1 }),
               key: animeonKey(item, voice, { episode: 'film' }, pref),
+              /* Фільм: у Ashdi/Moon його «серія» має номер 0 і видна лише з fromStart. Беремо список
+                 плеєра картки, а якщо там порожньо — наступного плеєра озвучки. Номер — 1 (як у хеші
+                 картки), film — щоб інші плеєри брали свій єдиний запис незалежно від номера. */
               resolve: function () {
-                return backend.episodes(item, player, voice, 0, 100).then(function (page) {
-                  if (!page.episodes.length) throw error('Відео не знайдено', 404);
-                  eps = page.episodes;
-                  return backend.animeonStream(item, voice, player, eps[0], pref);
-                });
+                var tries = [player].concat(orderPlayers(voice.players, pref, playerNameOf).filter(function (p) { return p !== player; }));
+                function attempt(i) {
+                  if (i >= tries.length) return Promise.reject(error('Відео не знайдено', 404));
+                  return backend.episodes(item, tries[i], voice, 0, 100, true).then(function (page) {
+                    if (!page.episodes.length) return attempt(i + 1);
+                    player = tries[i];
+                    eps = [{ id: page.episodes[0].id, episode: 1, poster: page.episodes[0].poster || '', film: true }];
+                    return backend.animeonStream(item, voice, player, eps[0], pref);
+                  }, function (err) {
+                    if (i + 1 < tries.length) return attempt(i + 1);
+                    throw err;
+                  });
+                }
+                return attempt(0);
               },
               launch: function (stream) {
-                launchAnimeon(item, voice, player, eps || [{ episode: 1 }], 0, stream, pref);
+                launchAnimeon(item, voice, player, eps || [{ episode: 1, film: true }], 0, stream, pref);
               }
             });
           })(view.voices[i]);
@@ -4953,7 +4974,7 @@
         if (!current || !stream) return;
         fallbackNotice(pref, stream, !!findPlayer(voice, pref));
         if (stream.external) noty('Прямий потік не знайдено, відкриваю сторінку плеєра');
-        var file = streamToFile(stream, item.title + ' — Серія ' + current.episode + ' · ' + voice.name);
+        var file = streamToFile(stream, item.title + (current.film ? '' : ' — Серія ' + current.episode) + ' · ' + voice.name);
         var tl = timelineView(animeonHash(item, current));
         if (tl) file.timeline = tl;
         var playlist = [];
