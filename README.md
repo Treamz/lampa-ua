@@ -12,6 +12,26 @@
 4. Увімкніть плагін і перезапустіть Lampa, якщо кнопка не з'явилась одразу.
 5. Відкрийте картку. Кнопка **Українські джерела** стоїть перед торентами або в кінці ряду кнопок. Чужі кнопки й налаштування плагін не чіпає.
 
+## Сервер: парсинг на VPS
+
+Налаштування **Сервер** (`Авто` за замовчуванням / `Вимкнено`) і **Адреса сервера** (за замовчуванням `https://ua-stremio.treamz.me`). В «Авто» плагін не ходить на сайти сам: пошук, озвучки, серії й потік готує сервер (`stremio/server.js`, той самий контейнер і Worker, що й аддон Stremio). Замість 5–15 запитів через проксі (на «Ван Піс» — 23) плагін робить 1–2 запити на крок. Якщо сервер не відповів (мережа, таймаут ~6 с, пошук ~12 с, потік ~10 с, не 200, не JSON), цей запит і всі наступні 5 хвилин ідуть локально, тим самим рушієм через вбудований проксі, без повторних очікувань. Джерела з власним дзеркалом чи cookie в налаштуваннях (і своїми адресами Ashdi/Moon/Fenix) сервер не знає — вони завжди локальні.
+
+Шар даних у плагіні — `localBackend` і `serverBackend` з однаковими методами (`search`, `translations`, `episodes`, `dleTitle`, `animeonStream`, `dleStream`); UI викликає їх через `backend`, який обирає сервер або локальний шар. Кеш потоків, префетч і синхронний `Lampa.Player.play` на iOS працюють однаково в обох режимах; `playUrl` (проксі для Ashdi в браузері, для Moon на Android) лишається на клієнті.
+
+JSON API (CORS `*`, завжди HTTP 200 з `{ok:true,…}` або `{ok:false,error:{message,status,geo}}`; кеш у пам'яті спільний з аддоном):
+
+| Метод | Параметри | Відповідь |
+|---|---|---|
+| `GET /api/v1/search` | `sources`, `tmdb`+`kind` (`tv`/`movie`), `title`, `original`, `year`, `serial` (`1`/`0`); або `manual=1&q=…` | `{queries, results:{id:{list}\|{error}\|{pending:true}}}` — назви з TMDB сервер добирає своїм ключем; ≤10 с, що не встигло — `pending` (плагін перепитає це джерело окремо) |
+| `GET /api/v1/animeon/translations` | `id` | `{voices}` — як `createClient().translations` |
+| `GET /api/v1/animeon/episodes` | `id`, `player`, `translation`, `skip`, `take` | `{page}` — як `createClient().episodes` |
+| `GET /api/v1/dle/title` | `source`, `url` (лише домени джерела) | `{page}` — дерево сезонів → озвучок → серій → джерел, як `loadDleTitle` |
+| `GET /api/v1/stream` | AnimeON: `source=animeon`, `id`, `translation`, `episode`, `epid`, `list`, `pref`, `platform` (`android`/`browser`) | `{stream}` — сирий потік, як `resolveVideo` (`url`, `quality`, `subtitles`, `referer`, `external`, `via`) |
+| | DLE: `source`, `title` (адреса сторінки), `items` (JSON джерел серії в порядку плеєра) | те саме, як `resolveEpisode` |
+| `GET /api/v1/health` | — | `{version, tmdb}` |
+
+Таймаути на сервері: пошук ≤10 с, решта ≤8 с (після дедлайну — `408`, а робота доходить у кеш).
+
 ## Аддон для Stremio і Nuvio
 
 Ті самі джерела є аддоном Stremio (Nuvio підтримує аддони Stremio):
@@ -109,6 +129,11 @@ node scripts/test-animeon.js
 node scripts/test-moon.js
 node scripts/test-sources.js            # усі вісім DLE-джерел
 node scripts/test-sources.js anitube    # одне або кілька
+node -r ./scripts/xhr-shim.js scripts/test-ui.js                      # UI, «Сервер: Вимкнено»
+UAS_MODE=server node -r ./scripts/xhr-shim.js scripts/test-ui.js      # UI через локально піднятий stremio/server.js
+UAS_MODE=public node -r ./scripts/xhr-shim.js scripts/test-ui.js      # UI через ua-stremio.treamz.me
+UAS_MODE=down node -r ./scripts/xhr-shim.js scripts/test-ui.js        # сервер лежить → фолбек на локальний
+UAS_BENCH=1 UAS_MODE=public node -r ./scripts/via-proxy.js -r ./scripts/xhr-shim.js scripts/test-ui.js  # час до списку
 ```
 
 `test-sources.js` для кожного джерела:

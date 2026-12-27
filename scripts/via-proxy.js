@@ -14,5 +14,7 @@ global.fetch = function (url, init) {
   });
   var u = String(url);
   if (u.indexOf(PROXY) === 0) return real(url, init);
+  /* Свій сервер API (локальний або ua-stremio.treamz.me) — напряму, як і з телефона. */
+  if (/^https?:\/\/(127\.0\.0\.1|localhost)[:\/]/.test(u) || /^https:\/\/ua-stremio\.treamz\.me\//.test(u)) return real(url, init);
   return real(PROXY + '?url=' + encodeURIComponent(u), Object.assign({}, init, { headers: out }));
 };

@@ -2,11 +2,13 @@
    Один файл, ES5, без збірки. AnimeON (власний API) і вісім сайтів на DLE
    (UAKino, UASerials, UAFlix, Eneyida, UAFilm, Kinotron, AniTube, AnimeUA)
    через спільний DLE-рушій: пошук → сторінка → плейлист/плеєри → серії.
-   Потік: Ashdi / Moon / Fenix / PlayerJS → прямий m3u8/mp4, інакше iframe як запасний варіант. */
+   Потік: Ashdi / Moon / Fenix / PlayerJS → прямий m3u8/mp4, інакше iframe як запасний варіант.
+   Налаштування «Сервер: Авто»: усе це робить сервер (stremio/server.js, JSON API /api/v1),
+   плагін робить 1–2 запити; якщо сервер не відповідає — той самий рушій працює тут, через проксі. */
 (function (root) {
   'use strict';
 
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var UA = 'Mozilla/5.0';
   var TIMEOUT = 20000;
   var CACHE_TTL = 20 * 60 * 1000;
@@ -2828,6 +2830,7 @@
 
     function lampaFetchText(url, options) {
       options = options || {};
+      serverStats.localFetches++;
       if (builtinProxy() && typeof XMLHttpRequest !== 'undefined') {
         return proxyFetch(url, options);
       }
@@ -2919,6 +2922,361 @@
       return dleClients[key];
     }
 
+    /* ---------- Спільні для обох шарів даних: порядок плеєрів і локальний резолв AnimeON ---------- */
+
+    /* Порядок платформи (playerRank), обраний плеєр — першим; стабільно для однакових. */
+    function orderPlayers(list, pref, nameOf) {
+      var decorated = list.map(function (x, i) {
+        return { x: x, i: i, r: pref && nameOf(x) === pref ? 0 : playerRank(nameOf(x)) };
+      });
+      decorated.sort(function (a, b) {
+        return a.r - b.r || a.i - b.i;
+      });
+      return decorated.map(function (d) {
+        return d.x;
+      });
+    }
+
+    function playerNameOf(p) {
+      return p.name;
+    }
+
+    function sourcePlayerOf(src) {
+      return src.player;
+    }
+
+    function findEpisodeId(page, number) {
+      var i;
+      var list = page && page.episodes ? page.episodes : [];
+      for (i = 0; i < list.length; i++) if (Number(list[i].episode) === Number(number)) return list[i].id;
+      return 0;
+    }
+
+    function episodeIdFor(item, voice, player, number, knownId) {
+      if (knownId && player === voice._listPlayer) return Promise.resolve(knownId);
+      var skip = Math.floor((Number(number) - 1) / 100) * 100;
+      if (skip < 0) skip = 0;
+      return client().episodes(item.id, player.id, voice.id, skip, 100).then(function (page) {
+        return findEpisodeId(page, number);
+      });
+    }
+
+    /* Потік серії AnimeON: обраний плеєр, далі решта в порядку платформи
+       (браузер/iOS: Moon → Ashdi → Fenix, Android: Ashdi → Moon → Fenix); перший прямий потік. */
+    function resolveAnimeonLocal(item, voice, listPlayer, ep, pref) {
+      voice._listPlayer = listPlayer;
+      var order = orderPlayers(voice.players, pref, playerNameOf);
+      function step(playerIndex, lastExternal) {
+        if (playerIndex >= order.length) {
+          if (lastExternal) return Promise.resolve(lastExternal);
+          return Promise.reject(error('Не вдалося отримати відео', 404));
+        }
+        var player = order[playerIndex];
+        var known = player.id === listPlayer.id ? ep.id : 0;
+        return episodeIdFor(item, voice, player, ep.episode, known).then(function (epId) {
+          if (!epId) return step(playerIndex + 1, lastExternal);
+          return client().episodeLink(epId).then(function (link) {
+            var videoUrl = rewritePlayer(link.videoUrl);
+            return resolveVideo(videoUrl, {
+              fetchText: lampaFetchText,
+              selection: link.selection,
+              referer: client().host + '/'
+            });
+          }).then(function (stream) {
+            if (stream) stream.via = player.name;
+            if (stream && stream.url && !stream.external) return stream;
+            return step(playerIndex + 1, stream && stream.url ? stream : lastExternal);
+          }, function (err) {
+            debug('плеєр', player.name, err && err.message);
+            return step(playerIndex + 1, lastExternal);
+          });
+        }, function () {
+          return step(playerIndex + 1, lastExternal);
+        });
+      }
+      return step(0, null);
+    }
+
+    /* ================= Шар даних: сервер (VPS) або локально =================
+       Сервер (stremio/server.js, той самий контейнер, що й аддон Stremio) сам ходить на сайти
+       й віддає JSON у тій самій формі, що й рушій: результати пошуку, озвучки й серії AnimeON,
+       сторінку DLE з деревом, готовий потік. Замість 5–15 запитів через проксі — 1–2.
+       «Авто»: сервер, а при помилці чи таймауті — локально, і кілька хвилин сервер не чіпаємо.
+       Свої дзеркала й cookie в налаштуваннях сервер не знає — такі джерела завжди локальні. */
+    var DEFAULT_SERVER = 'https://ua-stremio.treamz.me';
+    var SERVER_TIMEOUT = 6000;
+    var SERVER_SEARCH_TIMEOUT = 12000;
+    /* Потік сервер резолвить до 8 с (Fenix буває 5–7 с), тому чекаємо трохи довше. */
+    var SERVER_STREAM_TIMEOUT = 10000;
+    var SERVER_RETRY = 5 * 60 * 1000;
+    var serverDownUntil = 0;
+    var serverStats = { calls: 0, fallbacks: 0, localFetches: 0 };
+
+    function serverEnabled() {
+      var v = String(setting('uas_server', 'auto'));
+      return v !== 'off' && v !== 'false';
+    }
+
+    function serverBase() {
+      return trimSlash(String(setting('uas_server_url', '') || '').trim() || DEFAULT_SERVER);
+    }
+
+    function serverReady(src) {
+      if (!serverEnabled() || Date.now() < serverDownUntil) return false;
+      if (hostFor('ashdi', '') || hostFor('moon', '') || hostFor('fenix', '')) return false;
+      if (src && (String(setting('uas_host_' + src.id, '') || '').trim() || String(setting('uas_cookie_' + src.id, '') || '').trim())) return false;
+      return true;
+    }
+
+    function serverDown(err) {
+      serverDownUntil = Date.now() + SERVER_RETRY;
+      serverStats.fallbacks++;
+      debug('сервер недоступний, далі локально', err && err.message);
+    }
+
+    /* Для діагностики й scripts/test-ui.js. */
+    root.Lampa.ua_sources_server = {
+      stats: serverStats,
+      state: function () {
+        return { enabled: serverEnabled(), base: serverBase(), downUntil: serverDownUntil };
+      },
+      reset: function () {
+        serverDownUntil = 0;
+      }
+    };
+
+    /* Помилка самого сервера (мережа, таймаут, не 200, не JSON) — привід піти локально. */
+    function infraError(message) {
+      var e = error(message, 0);
+      e.infra = true;
+      return e;
+    }
+
+    function apiGet(path, params, timeout) {
+      var qs = [];
+      var k;
+      for (k in params) {
+        if (params.hasOwnProperty(k) && params[k] !== undefined && params[k] !== null && params[k] !== '') qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+      }
+      var url = serverBase() + '/api/v1/' + path + (qs.length ? '?' + qs.join('&') : '');
+      var ms = timeout || SERVER_TIMEOUT;
+      serverStats.calls++;
+      var transport;
+      if (typeof XMLHttpRequest !== 'undefined') {
+        transport = new Promise(function (resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          var finished = false;
+          var timer = setTimeout(function () {
+            if (finished) return;
+            finished = true;
+            try { xhr.abort(); } catch (e) {}
+            reject(infraError('Сервер не відповів за ' + Math.round(ms / 1000) + ' с'));
+          }, ms);
+          xhr.open('GET', url, true);
+          xhr.onload = function () {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            if (xhr.status === 200) resolve(xhr.responseText);
+            else reject(infraError('Сервер: HTTP ' + xhr.status));
+          };
+          xhr.onerror = function () {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            reject(infraError('Немає з\'єднання з сервером'));
+          };
+          xhr.send(null);
+        });
+      } else {
+        transport = fetchText(url, { timeout: ms, accept: 'application/json' }).then(null, function (e) {
+          throw infraError('Сервер: ' + (e && e.message || 'помилка'));
+        });
+      }
+      return transport.then(function (text) {
+        var data;
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          throw infraError('Сервер віддав не JSON');
+        }
+        if (!data || typeof data !== 'object') throw infraError('Порожня відповідь сервера');
+        if (!data.ok) {
+          var info = data.error || {};
+          var er = error(info.message || 'Помилка сервера', info.status || 502);
+          er.geo = !!info.geo;
+          /* Сервер живий, але не встиг (408): цей запит робимо локально, сервер не відкладаємо. */
+          er.slow = info.status === 408;
+          throw er;
+        }
+        return data;
+      });
+    }
+
+    function unpackSearch(r) {
+      if (!r) return [];
+      if (r.error) {
+        var e = error(r.error.message, r.error.status);
+        e.geo = !!r.error.geo;
+        throw e;
+      }
+      if (r.pending) {
+        var p = error('Сервер не встиг знайти', 408);
+        p.slow = true;
+        throw p;
+      }
+      return r.list || [];
+    }
+
+    /* q: { movie, queries, year, serial, manual }. Назви з TMDB сервер добирає сам. */
+    function serverSearch(list, q) {
+      var m = q.movie || {};
+      var params = { sources: list.map(function (s) { return s.id; }).join(',') };
+      if (q.manual) {
+        params.manual = 1;
+        params.q = q.queries[0] || '';
+      } else {
+        params.title = m.title || m.name || q.queries[0] || '';
+        params.original = m.original_title || m.original_name || '';
+        params.year = q.year || '';
+        if (q.serial === true) params.serial = 1;
+        else if (q.serial === false) params.serial = 0;
+        if (typeof m.id === 'number' && (!m.source || m.source === 'tmdb' || m.source === 'cub')) {
+          params.tmdb = m.id;
+          params.kind = movieSerial(m) ? 'tv' : 'movie';
+        }
+      }
+      return apiGet('search', params, SERVER_SEARCH_TIMEOUT);
+    }
+
+    /* Обидва шари мають однакові методи; UI викликає їх через backend (нижче). */
+    var localBackend = {
+      search: function (src, q) {
+        if (src.engine === 'dle') return dleClient(src).searchAll(q.queries, { year: q.year, serial: q.manual ? undefined : q.serial, manual: q.manual });
+        return searchAll(client(), q.queries, q.year);
+      },
+      translations: function (item) {
+        return client().translations(item.id);
+      },
+      episodes: function (item, player, voice, skip, take) {
+        return client().episodes(item.id, player.id, voice.id, skip, take);
+      },
+      dleTitle: function (src, url) {
+        return dleClient(src).title(url);
+      },
+      animeonStream: function (item, voice, listPlayer, ep, pref) {
+        return resolveAnimeonLocal(item, voice, listPlayer, ep, pref);
+      },
+      /* ep — серія з джерелами вже в порядку обраного плеєра (orderedEpisode). */
+      dleStream: function (src, page, ep) {
+        return dleClient(src).play(ep, page.url);
+      }
+    };
+
+    var serverBackend = {
+      search: function (src, q) {
+        return serverSearch([src], q).then(function (d) {
+          return unpackSearch(d.results && d.results[src.id]);
+        });
+      },
+      searchMany: serverSearch,
+      translations: function (item) {
+        return apiGet('animeon/translations', { id: item.id }).then(function (d) {
+          return d.voices || [];
+        });
+      },
+      episodes: function (item, player, voice, skip, take) {
+        return apiGet('animeon/episodes', { id: item.id, player: player.id, translation: voice.id, skip: skip || 0, take: take || 100 }).then(function (d) {
+          return d.page;
+        });
+      },
+      dleTitle: function (src, url) {
+        return apiGet('dle/title', { source: src.id, url: url }).then(function (d) {
+          return d.page;
+        });
+      },
+      animeonStream: function (item, voice, listPlayer, ep, pref) {
+        return apiGet('stream', {
+          source: 'animeon',
+          id: item.id,
+          translation: voice.id,
+          episode: ep.episode || 1,
+          epid: ep.id || '',
+          list: listPlayer ? listPlayer.id : '',
+          pref: pref || '',
+          platform: isAndroid() ? 'android' : 'browser'
+        }, SERVER_STREAM_TIMEOUT).then(function (d) {
+          return d.stream;
+        });
+      },
+      dleStream: function (src, page, ep) {
+        var items = (ep.sources || []).slice(0, 8).map(function (it) {
+          var o = { season: it.season || 0, episode: it.episode || 0, voice: it.voice || '', player: it.player || '' };
+          if (it.file) o.file = it.file;
+          if (it.page) o.page = it.page;
+          if (it.stream && it.stream.url) o.stream = it.stream;
+          return o;
+        });
+        return apiGet('stream', { source: src.id, title: page.url, items: JSON.stringify(items) }, SERVER_STREAM_TIMEOUT).then(function (d) {
+          return d.stream;
+        });
+      }
+    };
+
+    /* Сервер, якщо можна; падіння сервера — цей виклик і наступні кілька хвилин локально. */
+    function withServer(src, remote, local) {
+      if (!serverReady(src)) return local();
+      return remote().then(null, function (err) {
+        if (err && err.infra) {
+          serverDown(err);
+          return local();
+        }
+        if (err && err.slow) return local();
+        throw err;
+      });
+    }
+
+    var backend = {
+      translations: function (item) {
+        return withServer(sourceById('animeon'), function () {
+          return serverBackend.translations(item);
+        }, function () {
+          return localBackend.translations(item);
+        });
+      },
+      episodes: function (item, player, voice, skip, take) {
+        return withServer(sourceById('animeon'), function () {
+          return serverBackend.episodes(item, player, voice, skip, take);
+        }, function () {
+          return localBackend.episodes(item, player, voice, skip, take);
+        });
+      },
+      dleTitle: function (src, url) {
+        return withServer(src, function () {
+          return serverBackend.dleTitle(src, url);
+        }, function () {
+          return localBackend.dleTitle(src, url);
+        });
+      },
+      animeonStream: function (item, voice, listPlayer, ep, pref) {
+        return withServer(sourceById('animeon'), function () {
+          return serverBackend.animeonStream(item, voice, listPlayer, ep, pref);
+        }, function () {
+          return localBackend.animeonStream(item, voice, listPlayer, ep, pref);
+        });
+      },
+      dleStream: function (src, page, ep) {
+        /* Потік уже в дереві сторінки (папки PlayerJS) — без мережі, як і локально. */
+        var first = (ep.sources || [])[0];
+        if (first && first.stream && first.stream.url) return localBackend.dleStream(src, page, ep);
+        return withServer(src, function () {
+          return serverBackend.dleStream(src, page, ep);
+        }, function () {
+          return localBackend.dleStream(src, page, ep);
+        });
+      }
+    };
+
     /* Кэш готових потоків на 30 хв (підписи Moon і токени Ashdi живуть довше).
        Ключ — джерело + тайтл + озвучка + серія. Потрібен, щоб на iOS запускати плеєр
        синхронно в обробнику натискання: video.play() зі звуком iOS дозволяє лише
@@ -2986,6 +3344,33 @@
         component: SETTINGS_ID,
         name: 'Українські джерела',
         icon: ICON
+      });
+      Lampa.SettingsApi.addParam({
+        component: SETTINGS_ID,
+        param: {
+          name: 'uas_server',
+          type: 'select',
+          values: { auto: 'Авто', off: 'Вимкнено' },
+          'default': 'auto'
+        },
+        field: {
+          name: 'Сервер',
+          description: 'Авто — пошук, серії й потоки готує сервер (1–2 запити замість 5–15, швидше на телефоні й телевізорі); якщо сервер не відповідає, плагін працює сам через проксі. Вимкнено — завжди сам'
+        }
+      });
+      Lampa.SettingsApi.addParam({
+        component: SETTINGS_ID,
+        param: {
+          name: 'uas_server_url',
+          type: 'input',
+          values: '',
+          'default': '',
+          placeholder: DEFAULT_SERVER
+        },
+        field: {
+          name: 'Адреса сервера',
+          description: 'Свій сервер (stremio/server.js з репозиторію). За замовчуванням: ' + DEFAULT_SERVER
+        }
       });
       var i;
       for (i = 0; i < SOURCES.length; i++) {
@@ -3371,6 +3756,8 @@
       var view = {};
       var entries = [];
       var tmdbSeasons = {};
+      /* Запити пошуку на сервер для цієї картки: id джерела → проміс відповіді. */
+      var serverJobs = {};
 
       function alive(fn) {
         return function (v) {
@@ -3657,27 +4044,6 @@
         return false;
       }
 
-      /* Порядок платформи (playerRank), обраний плеєр — першим; стабільно для однакових. */
-      function orderPlayers(list, pref, nameOf) {
-        var decorated = list.map(function (x, i) {
-          return { x: x, i: i, r: pref && nameOf(x) === pref ? 0 : playerRank(nameOf(x)) };
-        });
-        decorated.sort(function (a, b) {
-          return a.r - b.r || a.i - b.i;
-        });
-        return decorated.map(function (d) {
-          return d.x;
-        });
-      }
-
-      function playerNameOf(p) {
-        return p.name;
-      }
-
-      function sourcePlayerOf(src) {
-        return src.player;
-      }
-
       function streamPlayer(stream) {
         return stream && (stream.via || stream.player) || '';
       }
@@ -3760,13 +4126,53 @@
         return tmdbJob;
       }
 
+      function searchQuery() {
+        return { movie: movie, queries: queries, year: year, serial: serial, manual: manual };
+      }
+
+      function localSearch(src) {
+        return titlesReady().then(function () {
+          if (!queries.length) return [];
+          return localBackend.search(src, searchQuery());
+        });
+      }
+
+      /* Пошук на сервері — два запити: перше запитане джерело (обране або перше в автовиборі)
+         окремо, щоб не чекати найповільнішого сайту, і всі інші разом. Джерело, яке сервер
+         не встиг (pending), перепитуємо окремо — сервер тим часом допрацював його в кеш. */
+      function serverSearchFor(src) {
+        if (!serverJobs[src.id]) {
+          var rest = availableSources().filter(function (s) {
+            return s.id !== src.id && !serverJobs[s.id] && serverReady(s);
+          });
+          var one = serverBackend.searchMany([src], searchQuery());
+          serverJobs[src.id] = one;
+          if (rest.length) {
+            var many = serverBackend.searchMany(rest, searchQuery());
+            many.then(null, function () {});
+            rest.forEach(function (s) {
+              serverJobs[s.id] = many;
+            });
+          }
+        }
+        return serverJobs[src.id].then(function (d) {
+          if (!manual && d.queries && d.queries.length) queries = d.queries;
+          var r = d.results && d.results[src.id];
+          if (r && r.pending) return serverBackend.search(src, searchQuery());
+          return unpackSearch(r);
+        });
+      }
+
       function searchSource(src) {
         if (found[src.id]) return found[src.id];
-        var p = titlesReady().then(function () {
-          if (!queries.length) return [];
-          if (src.engine === 'dle') return dleClient(src).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual });
-          return searchAll(client(), queries, year);
-        });
+        var p;
+        if (queries.length && serverReady(src)) {
+          p = serverSearchFor(src).then(null, function (err) {
+            if (!err || (!err.infra && !err.slow)) throw err;
+            if (err.infra && Date.now() >= serverDownUntil) serverDown(err);
+            return localSearch(src);
+          });
+        } else p = localSearch(src);
         found[src.id] = p;
         p.then(function (list) {
           if (found[src.id] !== p) return;
@@ -3929,6 +4335,7 @@
         year = '';
         manual = true;
         found = {};
+        serverJobs = {};
         foundInfo = {};
         if (source) openSource(source);
         else autoPick(availableSources());
@@ -3956,7 +4363,7 @@
       }
 
       function loadAnimeon(item, t) {
-        client().translations(item.id).then(current(t, function (voices) {
+        backend.translations(item).then(current(t, function (voices) {
           view.voices = voices;
           if (!voices.length) {
             showEmpty(item.title, 'Озвучок не знайдено.', ['source', 'query']);
@@ -4005,10 +4412,10 @@
               hash: animeonHash(item, { episode: 1 }),
               key: animeonKey(item, voice, { episode: 'film' }, pref),
               resolve: function () {
-                return client().episodes(item.id, player.id, voice.id, 0, 100).then(function (page) {
+                return backend.episodes(item, player, voice, 0, 100).then(function (page) {
                   if (!page.episodes.length) throw error('Відео не знайдено', 404);
                   eps = page.episodes;
-                  return resolveAnimeon(item, voice, player, eps[0], pref);
+                  return backend.animeonStream(item, voice, player, eps[0], pref);
                 });
               },
               launch: function (stream) {
@@ -4033,7 +4440,7 @@
           skip = 0;
         }
         loading(true);
-        client().episodes(item.id, player.id, voice.id, skip, 100).then(current(t, function (page) {
+        backend.episodes(item, player, voice, skip, 100).then(current(t, function (page) {
           var eps = page.episodes;
           view.total = page.total || known || eps.length;
           if (!eps.length) {
@@ -4058,7 +4465,7 @@
                 hash: animeonHash(item, ep),
                 key: animeonKey(item, voice, ep, pref),
                 resolve: function () {
-                  return resolveAnimeon(item, voice, player, ep, pref);
+                  return backend.animeonStream(item, voice, player, ep, pref);
                 },
                 launch: function (stream) {
                   launchAnimeon(item, voice, player, eps, index, stream, pref);
@@ -4076,7 +4483,7 @@
       /* ---------- DLE: сторінка → сезони → озвучки → серії ---------- */
 
       function loadDle(item, t) {
-        dleClient(source).title(item.url).then(current(t, function (page) {
+        backend.dleTitle(source, item.url).then(current(t, function (page) {
           if (!page.poster) page.poster = item.poster;
           if (!page.title) page.title = item.title;
           if (!page.tree || !page.tree.length) {
@@ -4168,7 +4575,7 @@
                 hash: timelineHash(page, season, voice.episodes[0]),
                 key: dleKey(src, page, season, voice, voice.episodes[0], pref),
                 resolve: function () {
-                  return dleClient(src).play(orderedEpisode(voice.episodes[0], pref), page.url);
+                  return backend.dleStream(src, page, orderedEpisode(voice.episodes[0], pref));
                 },
                 launch: function (stream) {
                   launchDle(src, page, season, voice, voice.episodes, 0, stream, pref);
@@ -4204,7 +4611,7 @@
                 hash: timelineHash(page, season, ep),
                 key: dleKey(src, page, season, voice, ep, pref),
                 resolve: function () {
-                  return dleClient(src).play(orderedEpisode(ep, pref), page.url);
+                  return backend.dleStream(src, page, orderedEpisode(ep, pref));
                 },
                 launch: function (stream) {
                   launchDle(src, page, season, voice, voice.episodes, index, stream, pref);
@@ -4492,62 +4899,10 @@
       function voiceLabel(voice) {
         return voice.name + (voice.isSub ? ' · субтитри' : '');
       }
-      function findEpisodeId(page, number) {
-        var i;
-        var list = page && page.episodes ? page.episodes : [];
-        for (i = 0; i < list.length; i++) if (Number(list[i].episode) === Number(number)) return list[i].id;
-        return 0;
-      }
-
-      function episodeIdFor(item, voice, player, number, knownId) {
-        if (knownId && player === voice._listPlayer) return Promise.resolve(knownId);
-        var skip = Math.floor((Number(number) - 1) / 100) * 100;
-        if (skip < 0) skip = 0;
-        return client().episodes(item.id, player.id, voice.id, skip, 100).then(function (page) {
-          return findEpisodeId(page, number);
-        });
-      }
-
       /* Ключ кешу враховує порядок плеєрів (платформа + обраний), тож зміна вибору не бере старий потік. */
       function animeonKey(item, voice, ep, pref) {
         var order = orderPlayers(voice.players, pref, playerNameOf).map(playerNameOf).join('>');
         return ['animeon', client().host, item.id, voice.id, ep.episode || ep.id, order].join('|');
-      }
-
-      /* Потік серії AnimeON: обраний плеєр, далі решта в порядку платформи
-         (браузер/iOS: Moon → Ashdi → Fenix, Android: Ashdi → Moon → Fenix); перший прямий потік. */
-      function resolveAnimeon(item, voice, listPlayer, ep, pref) {
-        voice._listPlayer = listPlayer;
-        var order = orderPlayers(voice.players, pref, playerNameOf);
-        function step(playerIndex, lastExternal) {
-          if (playerIndex >= order.length) {
-            if (lastExternal) return Promise.resolve(lastExternal);
-            return Promise.reject(error('Не вдалося отримати відео', 404));
-          }
-          var player = order[playerIndex];
-          var known = player.id === listPlayer.id ? ep.id : 0;
-          return episodeIdFor(item, voice, player, ep.episode, known).then(function (epId) {
-            if (!epId) return step(playerIndex + 1, lastExternal);
-            return client().episodeLink(epId).then(function (link) {
-              var videoUrl = rewritePlayer(link.videoUrl);
-              return resolveVideo(videoUrl, {
-                fetchText: lampaFetchText,
-                selection: link.selection,
-                referer: client().host + '/'
-              });
-            }).then(function (stream) {
-              if (stream) stream.via = player.name;
-              if (stream && stream.url && !stream.external) return stream;
-              return step(playerIndex + 1, stream && stream.url ? stream : lastExternal);
-            }, function (err) {
-              debug('плеєр', player.name, err && err.message);
-              return step(playerIndex + 1, lastExternal);
-            });
-          }, function () {
-            return step(playerIndex + 1, lastExternal);
-          });
-        }
-        return step(0, null);
       }
 
       /* Комірка плейлиста: Lampa викликає url(call) по «наступна»; з кэшу — синхронно. */
@@ -4609,7 +4964,7 @@
               return;
             }
             playlist.push(playlistCell(item.title + ' — Серія ' + ep.episode, animeonHash(item, ep), animeonKey(item, voice, ep, pref), function () {
-              return resolveAnimeon(item, voice, listPlayer, ep, pref);
+              return backend.animeonStream(item, voice, listPlayer, ep, pref);
             }));
           })(episodes[i], i);
         }
@@ -4619,7 +4974,7 @@
           prefetch({
             key: animeonKey(item, voice, next, pref),
             resolve: function () {
-              return resolveAnimeon(item, voice, listPlayer, next, pref);
+              return backend.animeonStream(item, voice, listPlayer, next, pref);
             }
           });
         }
@@ -4696,7 +5051,7 @@
                 return;
               }
               playlist.push(playlistCell(nameOf(ep), timelineHash(page, season, ep), dleKey(src, page, season, voice, ep, pref), function () {
-                return dleClient(src).play(orderedEpisode(ep, pref), page.url);
+                return backend.dleStream(src, page, orderedEpisode(ep, pref));
               }));
             })(episodes[i], i);
           }
@@ -4707,7 +5062,7 @@
           prefetch({
             key: dleKey(src, page, season, voice, next, pref),
             resolve: function () {
-              return dleClient(src).play(orderedEpisode(next, pref), page.url);
+              return backend.dleStream(src, page, orderedEpisode(next, pref));
             }
           });
         }

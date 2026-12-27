@@ -654,6 +654,287 @@ function handlePlay(token) {
   });
 }
 
+/* ================= JSON API для плагіна Lampa (/api/v1/*) =================
+   Плагін у режимі «сервер» бере звідси те саме, що інакше збирає сам через проксі:
+   результати пошуку, озвучки й серії AnimeON, сторінку DLE (дерево сезонів/озвучок/серій)
+   і готовий потік. Форма даних — та, що повертає рушій online.js, тож UI плагіна не міняється.
+   Відповідь завжди HTTP 200 з {ok:true,…} або {ok:false,error:{message,status,geo}}:
+   будь-що інше (мережа, 5xx, не JSON) плагін вважає падінням сервера й іде локально. */
+
+var API_SEARCH_TIMEOUT = 10000;
+var API_TIMEOUT = 8000;
+var API_ORDER = { android: ['Ashdi', 'Moon', 'Fenix'], browser: ['Moon', 'Ashdi', 'Fenix'] };
+
+function apiError(message, status) {
+  var e = new Error(message);
+  e.status = status || 0;
+  return e;
+}
+
+function errorJson(err) {
+  return { ok: false, error: { message: String(err && err.message || err || 'Помилка'), status: err && err.status || 0, geo: !!(err && err.geo) } };
+}
+
+/* Проміс з дедлайном: після нього — помилка 408, а сама робота доходить у кеш. */
+function deadline(promise, ms) {
+  return new Promise(function (resolve, reject) {
+    var timer = setTimeout(function () {
+      reject(apiError('Сервер не встиг за ' + Math.round(ms / 1000) + ' с, спробуйте ще раз', 408));
+    }, ms);
+    promise.then(function (v) {
+      clearTimeout(timer);
+      resolve(v);
+    }, function (e) {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+}
+
+/* Захист від SSRF: лише http(s) на публічні доменні імена, без localhost, IP і внутрішніх імен Docker. */
+function safeUrl(u) {
+  var url;
+  try {
+    url = new URL(String(u || ''));
+  } catch (e) {
+    return false;
+  }
+  if (!/^https?:$/.test(url.protocol)) return false;
+  var h = url.hostname.toLowerCase();
+  if (h.indexOf('.') < 0 || /^[\d.]+$/.test(h) || h.indexOf(':') >= 0 || /(^|\.)(localhost|local|internal|sslip\.io|nip\.io)$/.test(h)) return false;
+  return true;
+}
+
+/* Назви з TMDB за id картки — у тому ж порядку, що tmdbTitles у плагіні. */
+function tmdbTitlesById(kind, id) {
+  if (!TMDB_KEY || !/^\d+$/.test(String(id)) || (kind !== 'tv' && kind !== 'movie')) return Promise.resolve([]);
+  return memo('tmdbt:' + kind + ':' + id, META_TTL, function () {
+    return tmdbGet('/' + kind + '/' + id + '?language=uk-UA&append_to_response=translations,alternative_titles').then(function (json) {
+      var out = [];
+      function push(t) {
+        t = String(t || '').trim();
+        if (t && out.indexOf(t) < 0) out.push(t);
+      }
+      push(json.title || json.name);
+      var tr = json.translations && json.translations.translations || [];
+      var i;
+      for (i = 0; i < tr.length; i++) if (tr[i].iso_639_1 === 'uk' && tr[i].data) push(tr[i].data.title || tr[i].data.name);
+      for (i = 0; i < tr.length; i++) if (tr[i].iso_639_1 === 'en' && tr[i].data) push(tr[i].data.title || tr[i].data.name);
+      push(json.original_title || json.original_name);
+      var alt = json.alternative_titles ? (json.alternative_titles.titles || json.alternative_titles.results || []) : [];
+      for (i = 0; i < alt.length; i++) if (alt[i].iso_3166_1 === 'UA') push(alt[i].title);
+      return out;
+    });
+  }).then(null, function () {
+    return [];
+  });
+}
+
+function boolParam(v) {
+  if (v === '1' || v === 'true') return true;
+  if (v === '0' || v === 'false') return false;
+  return undefined;
+}
+
+/* GET /api/v1/search?sources=animeon,uafilm&tmdb=37854&kind=tv&title=…&original=…&year=1999&serial=1
+   або ручний запит: &manual=1&q=… . Відповідь: {ok, queries, results:{id:{list}|{error}|{pending:true}}}.
+   Джерела паралельно, ≤10 с: що не встигло — pending (плагін перепитає це джерело окремо,
+   а сервер тим часом допрацює пошук у кеш). */
+function apiSearch(p) {
+  var ids = String(p.get('sources') || '').split(',').filter(function (id) { return SOURCE_IDS.indexOf(id) >= 0; });
+  if (!ids.length) ids = SOURCE_IDS.slice();
+  var manual = p.get('manual') === '1';
+  var year = manual ? '' : String(p.get('year') || '').replace(/\D/g, '').slice(0, 4);
+  var serial = boolParam(p.get('serial'));
+  var started = Date.now();
+  var base = manual ? [String(p.get('q') || '').trim()].filter(function (q) { return q.length >= 2; }) : ua.movieQueries({ title: p.get('title') || '', original_title: p.get('original') || '' });
+  var titles = manual ? Promise.resolve([]) : withTimeout(tmdbTitlesById(p.get('kind'), p.get('tmdb')), 4000, []);
+  return titles.then(function (extra) {
+    var queries = manual ? base : ua.mergeQueries(extra, base);
+    if (!queries.length) return { ok: true, queries: [], results: {} };
+    var left = API_SEARCH_TIMEOUT - (Date.now() - started);
+    return Promise.all(ids.map(function (id) {
+      var key = 'apisearch:' + id + ':' + JSON.stringify([queries, year, serial, manual]);
+      var job = memo(key, SOURCE_TTL, function () {
+        var src = ua.sourceConfig(id);
+        if (src.engine === 'dle') return dleClient(id).searchAll(queries, { year: year, serial: manual ? undefined : serial, manual: manual });
+        return ua.searchAll(animeonClient, queries, year);
+      });
+      var PENDING = {};
+      return withTimeout(job.then(function (list) {
+        return { list: list };
+      }, function (err) {
+        return errorJson(err);
+      }), left, PENDING).then(function (r) {
+        return [id, r === PENDING ? { pending: true } : r];
+      });
+    })).then(function (rows) {
+      var results = {};
+      rows.forEach(function (r) { results[r[0]] = r[1]; });
+      return { ok: true, queries: queries, results: results };
+    });
+  });
+}
+
+function animeonVoices(id) {
+  return memo('aon:tr:' + id, SOURCE_TTL, function () {
+    return animeonClient.translations(id);
+  });
+}
+
+function animeonPage(id, player, translation, skip, take) {
+  return memo('aon:ep:' + [id, player, translation, skip, take].join(':'), SOURCE_TTL, function () {
+    return animeonClient.episodes(id, player, translation, skip, take);
+  });
+}
+
+/* Порядок плеєрів як у плагіні: обраний — першим, далі порядок платформи; стабільно. */
+function orderFor(players, pref, platform) {
+  var order = API_ORDER[platform] || API_ORDER.browser;
+  return players.map(function (p, i) {
+    var at = order.indexOf(p.name);
+    return { p: p, i: i, r: pref && p.name === pref ? -1 : (at < 0 ? 9 : at) };
+  }).sort(function (a, b) {
+    return a.r - b.r || a.i - b.i;
+  }).map(function (x) { return x.p; });
+}
+
+/* Потік серії AnimeON — та сама послідовність, що resolveAnimeon у плагіні:
+   плеєри по черзі, перший прямий потік; інакше останній iframe-запас. */
+function apiAnimeonStream(p) {
+  var id = p.get('id');
+  var translation = p.get('translation');
+  var number = Number(p.get('episode')) || 1;
+  var knownId = p.get('epid');
+  var listId = p.get('list');
+  var pref = p.get('pref') || '';
+  var platform = p.get('platform') === 'android' ? 'android' : 'browser';
+  if (!id || !translation) return Promise.reject(apiError('Немає id або озвучки', 400));
+  var key = 'aon:st:' + [id, translation, number, pref, platform].join(':');
+  return memo(key, PLAY_TTL, function () {
+    return animeonVoices(id).then(function (voices) {
+      var voice = null;
+      voices.forEach(function (v) {
+        if (String(v.id) === String(translation)) voice = v;
+      });
+      if (!voice) throw apiError('Озвучку не знайдено', 404);
+      var order = orderFor(voice.players, pref, platform);
+      function episodeId(player) {
+        if (knownId && String(player.id) === String(listId)) return Promise.resolve(knownId);
+        var skip = Math.max(0, Math.floor((number - 1) / 100) * 100);
+        return animeonPage(id, player.id, voice.id, skip, 100).then(function (page) {
+          var hit = 0;
+          page.episodes.forEach(function (e) {
+            if (!hit && Number(e.episode) === number) hit = e.id;
+          });
+          return hit;
+        });
+      }
+      function step(i, lastExternal) {
+        if (i >= order.length) {
+          if (lastExternal) return lastExternal;
+          throw apiError('Не вдалося отримати відео', 404);
+        }
+        var player = order[i];
+        return episodeId(player).then(function (epId) {
+          if (!epId) return step(i + 1, lastExternal);
+          return animeonClient.episodeLink(epId).then(function (link) {
+            return ua.resolveVideo(link.videoUrl, { fetchText: ua.fetchText, selection: link.selection, referer: ANIMEON_HOST + '/' });
+          }).then(function (stream) {
+            if (stream) stream.via = player.name;
+            if (stream && stream.url && !stream.external) return stream;
+            return step(i + 1, stream && stream.url ? stream : lastExternal);
+          }, function () {
+            return step(i + 1, lastExternal);
+          });
+        }, function () {
+          return step(i + 1, lastExternal);
+        });
+      }
+      return step(0, null);
+    });
+  });
+}
+
+/* Потік серії DLE: плагін передає джерела серії (вже в порядку обраного плеєра)
+   і адресу сторінки (referer); сервер пробує їх по черзі, як resolveEpisode. */
+function apiDleStream(p) {
+  var sid = p.get('source');
+  var src = ua.sourceConfig(sid);
+  var titleUrl = p.get('title') || '';
+  var items;
+  try {
+    items = JSON.parse(p.get('items') || '[]');
+  } catch (e) {
+    items = null;
+  }
+  if (!src || src.engine !== 'dle' || !Array.isArray(items) || !items.length) return Promise.reject(apiError('Неправильний запит потоку', 400));
+  if (titleUrl && !safeUrl(titleUrl)) return Promise.reject(apiError('Недозволена адреса', 400));
+  var clean = items.slice(0, 8).map(function (it) {
+    var o = { season: Number(it.season) || 0, episode: Number(it.episode) || 0, voice: String(it.voice || ''), player: String(it.player || '') };
+    if (it.file && safeUrl(it.file)) o.file = String(it.file);
+    if (it.page && safeUrl(it.page)) o.page = String(it.page);
+    if (it.stream && it.stream.url && safeUrl(it.stream.url)) o.stream = it.stream;
+    return o;
+  }).filter(function (o) { return o.file || o.page || o.stream; });
+  if (!clean.length) return Promise.reject(apiError('Немає джерел для серії', 400));
+  var key = 'dle:st:' + sid + ':' + titleUrl + ':' + JSON.stringify(clean);
+  return memo(key, PLAY_TTL, function () {
+    var client = dleClient(sid);
+    if (titleUrl) client.ctx.titleUrl = titleUrl;
+    return ua.resolveEpisode(client.ctx, { sources: clean });
+  });
+}
+
+/* Сторінка DLE без службових полів: дерево сезонів → озвучок → серій → джерел. */
+function slimPage(page) {
+  return {
+    url: page.url,
+    title: page.title,
+    original: page.original,
+    names: page.names,
+    year: page.year,
+    poster: page.poster,
+    description: page.description,
+    type: page.type,
+    season: page.season,
+    serial: page.serial,
+    tree: page.tree,
+    notes: page.notes
+  };
+}
+
+function apiDleTitle(p) {
+  var sid = p.get('source');
+  var src = ua.sourceConfig(sid);
+  var url = p.get('url') || '';
+  if (!src || src.engine !== 'dle') return Promise.reject(apiError('Невідоме джерело', 400));
+  var host = (url.match(/^https?:\/\/([^\/:]+)/i) || [])[1] || '';
+  if (!safeUrl(url) || !(src.hostRe ? src.hostRe.test(host) : host === new URL(src.host).hostname)) return Promise.reject(apiError('Адреса не належить джерелу ' + src.name, 400));
+  return memo('dle:title:' + sid + ':' + url, SOURCE_TTL, function () {
+    return dleClient(sid).title(url).then(slimPage);
+  });
+}
+
+function apiRoute(name, p) {
+  if (name === 'health') return Promise.resolve({ ok: true, version: ua.version, tmdb: !!TMDB_KEY });
+  if (name === 'search') return apiSearch(p);
+  var job = null;
+  if (name === 'animeon/translations') job = animeonVoices(p.get('id')).then(function (voices) { return { ok: true, voices: voices }; });
+  else if (name === 'animeon/episodes') {
+    job = animeonPage(p.get('id'), p.get('player'), p.get('translation'), Math.max(0, Number(p.get('skip')) || 0), Math.min(100, Number(p.get('take')) || 100)).then(function (page) {
+      return { ok: true, page: page };
+    });
+  } else if (name === 'dle/title') job = apiDleTitle(p).then(function (page) { return { ok: true, page: page }; });
+  else if (name === 'stream') {
+    job = (p.get('source') === 'animeon' ? apiAnimeonStream(p) : apiDleStream(p)).then(function (stream) {
+      return { ok: true, stream: stream };
+    });
+  }
+  if (!job) return Promise.resolve({ ok: false, error: { message: 'Невідомий метод API', status: 404 } });
+  return deadline(job, API_TIMEOUT);
+}
+
 /* ---------- Маніфест і сторінка налаштування ---------- */
 
 function manifest(enabled, custom) {
@@ -729,7 +1010,7 @@ function sendJson(res, obj, maxAge) {
   });
 }
 
-var TOP = { 'manifest.json': 1, stream: 1, play: 1, configure: 1, health: 1, '': 1 };
+var TOP = { 'manifest.json': 1, stream: 1, play: 1, configure: 1, health: 1, api: 1, '': 1 };
 
 function route(req, res) {
   var u = new URL(req.url, 'http://x');
@@ -742,6 +1023,14 @@ function route(req, res) {
   var head = parts[0] || '';
 
   if (head === '') return send(res, 302, '', { Location: base + '/configure' });
+  if (head === 'api' && parts[1] === 'v1') {
+    var name = parts.slice(2).join('/');
+    return apiRoute(name, u.searchParams).then(function (out) {
+      sendJson(res, out, 0);
+    }, function (err) {
+      sendJson(res, errorJson(err), 0);
+    });
+  }
   if (head === 'health') return sendJson(res, { ok: true, version: ua.version, tmdb: !!TMDB_KEY });
   if (head === 'configure') {
     return send(res, 200, configurePage(base, enabled), { 'Content-Type': 'text/html; charset=utf-8' });

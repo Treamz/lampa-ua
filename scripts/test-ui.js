@@ -8,6 +8,13 @@
      3. «Гаррі Поттер і філософський камінь» зі збереженим AniTube → зміна джерела через
         Lampa.Select на UAFilm → картки фільму → Lampa.Player.play (m3u8).
    Запуск: node scripts/test-ui.js   (через проксі: node -r ./scripts/via-proxy.js scripts/test-ui.js)
+   Режим шару даних — змінна UAS_MODE:
+     off (за замовчуванням) — «Сервер: Вимкнено», усе локально (через проксі, як раніше);
+     server — піднімає stremio/server.js на випадковому порту й вказує його в «Адреса сервера»;
+     public — «Сервер: Авто» з адресою за замовчуванням (https://ua-stremio.treamz.me);
+     down   — невірна адреса сервера: перший запит падає, далі все локально, список з'являється.
+   UAS_BENCH=1 — замість сценаріїв лише заміряти час від відкриття до відмальованого списку
+   («Ван Піс» автовибором, «Гаррі Поттер» з UAFilm), холодний і теплий запуск.
    Мережа справжня: якщо сайт не відповідає з цієї мережі, крок падає з поясненням. */
 'use strict';
 var path = require('path');
@@ -765,6 +772,66 @@ function short(u) {
   return String(u || '').split('?')[0].slice(0, 100);
 }
 
+var MODE = process.env.UAS_MODE || 'off';
+var serverChild = null;
+
+/* Режим шару даних задаємо налаштуваннями, як це зробив би користувач. */
+function setupMode() {
+  console.log('--- режим шару даних: ' + MODE);
+  if (MODE === 'off') {
+    Lampa.Storage.set('uas_server', 'off');
+    return Promise.resolve();
+  }
+  if (MODE === 'down') {
+    Lampa.Storage.set('uas_server_url', 'http://127.0.0.1:9');
+    return Promise.resolve();
+  }
+  if (MODE !== 'server') return Promise.resolve();
+  var port = 20000 + Math.floor(Math.random() * 20000);
+  serverChild = require('child_process').spawn(process.execPath, [path.join(__dirname, '..', 'stremio', 'server.js')], {
+    env: Object.assign({}, process.env, { PORT: String(port) }),
+    stdio: ['ignore', 'ignore', 'inherit']
+  });
+  var base = 'http://127.0.0.1:' + port;
+  Lampa.Storage.set('uas_server_url', base);
+  return waitFor(function () {
+    return fetchHealth(base);
+  }, 15000).then(function () {
+    console.log('INFO  локальний сервер ' + base);
+  });
+}
+
+var healthOk = false;
+function fetchHealth(base) {
+  if (healthOk) return true;
+  require('http').get(base + '/api/v1/health', function (res) {
+    res.resume();
+    if (res.statusCode === 200) healthOk = true;
+  }).on('error', function () {});
+  return false;
+}
+
+function stopServer() {
+  if (serverChild) serverChild.kill();
+}
+
+/* Підсумок режиму: скільки запитів пішло на сервер, скільки локально, чи був фолбек. */
+function checkMode() {
+  var srv = Lampa.ua_sources_server;
+  var st = srv.stats;
+  console.log('INFO  сервер: запитів ' + st.calls + ', фолбеків ' + st.fallbacks + ', локальних запитів до сайтів ' + st.localFetches);
+  if (MODE === 'off') check('режим «Вимкнено»: жодного запиту до сервера', st.calls === 0, st.calls + ' запитів');
+  if (MODE === 'server' || MODE === 'public') {
+    check('режим «Сервер»: дані з сервера, без падінь', st.calls > 0 && st.fallbacks === 0, st.calls + ' запитів, ' + st.fallbacks + ' фолбеків');
+    check('режим «Сервер»: на сайти напряму майже нічого (лише те, що сервер не встиг)', st.localFetches <= 10, st.localFetches + ' локальних запитів');
+  }
+  if (MODE === 'down') {
+    check('сервер лежить: падіння запам\'ятовано (сервер відкладено на кілька хвилин)', srv.state().downUntil > Date.now(), new Date(srv.state().downUntil).toISOString());
+    check('сервер лежить: без повторних очікувань — до сервера лише 1–2 запити', st.calls >= 1 && st.calls <= 2, st.calls + ' запитів');
+    check('сервер лежить: далі все локально', st.localFetches > 0, st.localFetches + ' локальних запитів');
+  }
+}
+
 require(path.join(__dirname, '..', 'online.js'));
 
 function testBoot() {
@@ -1147,12 +1214,53 @@ function testHarryPotter() {
   });
 }
 
+/* ---------- Замір часу: від відкриття компонента до відмальованого списку ---------- */
+
+function timeOpen(label, movie, saved) {
+  var choice = Lampa.Storage.get('uas_choice', {});
+  var key = (movie.source || 'tmdb') + ':' + movie.id;
+  if (saved) choice[key] = { source: saved, ts: Date.now() };
+  else delete choice[key];
+  Lampa.Storage.set('uas_choice', choice);
+  var t0 = Date.now();
+  var view = open(movie);
+  return waitFor(function () {
+    return settled(view);
+  }, 120000).then(function () {
+    var ms = Date.now() - t0;
+    var n = cards(view.html).length;
+    console.log('TIME  ' + MODE + ' · ' + label + ' · ' + ms + ' мс · карток ' + n + ' · ' + view.html.find('.filter--sort > div').text());
+    view.comp.destroy();
+    return ms;
+  }, function (e) {
+    console.log('TIME  ' + MODE + ' · ' + label + ' · не дочекалися: ' + e.message);
+    view.comp.destroy();
+  });
+}
+
+function bench() {
+  var op = { id: 37854, name: 'Ван Піс', original_name: 'One Piece', first_air_date: '1999-10-20', number_of_seasons: 22, source: 'tmdb' };
+  var hp = { id: 671, title: 'Гаррі Поттер і філософський камінь', original_title: 'Harry Potter and the Philosopher\'s Stone', release_date: '2001-11-16', runtime: 152, source: 'tmdb' };
+  return timeOpen('Ван Піс (холодний)', op).then(function () {
+    return timeOpen('Гаррі Поттер, UAFilm (холодний)', hp, 'uafilm');
+  }).then(function () {
+    return timeOpen('Ван Піс (теплий)', op);
+  }).then(function () {
+    return timeOpen('Гаррі Поттер, UAFilm (теплий)', hp, 'uafilm');
+  });
+}
+
 testBoot();
 testButton();
-testOnePiece().then(testAndroid).then(testHarryPotter).then(function () {
+setupMode().then(function () {
+  if (process.env.UAS_BENCH) return bench();
+  return testOnePiece().then(testAndroid).then(testHarryPotter).then(checkMode);
+}).then(function () {
+  stopServer();
   console.log(failed ? 'FAIL: ' + failed : 'PASS: усе');
   process.exit(failed ? 1 : 0);
 }, function (e) {
+  stopServer();
   console.log('FAIL  ' + (e && e.stack || e));
   process.exit(1);
 });
