@@ -713,6 +713,11 @@ function finalUrl(stream) {
   if (stream.player === 'Moon' || /moonanime|mooncdn/i.test(host)) {
     return HLS_PROXY + (HLS_PROXY.indexOf('?') >= 0 ? '&' : '?') + 'url=' + encodeURIComponent(url) + '&hls=1';
   }
+  /* Ashdi віддає 403 на плейлисти за User-Agent VLC (а сегменти пускає): плейлисти — через
+     проксі з браузерним UA, сегменти лишаються прямими. */
+  if (stream.player === 'Ashdi' || /(^|\.)ashdi\.vip$/i.test(host)) {
+    return HLS_PROXY + (HLS_PROXY.indexOf('?') >= 0 ? '&' : '?') + 'url=' + encodeURIComponent(url) + '&hls=1&lists=1';
+  }
   return url;
 }
 

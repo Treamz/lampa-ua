@@ -75,6 +75,9 @@ export default {
     out.set('X-Final-Url', r.headers.get('X-Final-Url') || r.url);
     // HLS-режим (&hls=1): усі посилання в плейлисті ведемо через цей самий проксі,
     // бо CDN Ashdi дозволяє CORS лише для ashdi.vip і hls.js не може взяти сегменти.
+    // З &lists=1 — лише плейлисти, сегменти напряму: нативним плеєрам (VLC) Ashdi віддає 403
+    // саме на плейлисти, а сегменти пускає, і відео не йде через VPS.
+    const listsOnly = u.searchParams.get('lists') === '1';
     if (u.searchParams.get('hls') === '1' && r.ok) {
       const ctype = (r.headers.get('content-type') || '').toLowerCase();
       const text = await r.text();
@@ -85,7 +88,8 @@ export default {
           let abs;
           try { abs = new URL(ref, base).toString(); } catch (e) { return ref; }
           const isList = /\.m3u8?(\?|$)/i.test(abs) || /mpegurl|manifest/i.test(abs);
-          return self + encodeURIComponent(abs) + (isList ? '&hls=1' : '');
+          if (listsOnly && !isList) return abs;
+          return self + encodeURIComponent(abs) + (isList ? '&hls=1' + (listsOnly ? '&lists=1' : '') : '');
         };
         const body = text.split(/\r?\n/).map((line) => {
           const l = line.trim();
