@@ -718,6 +718,11 @@ function finalUrl(stream) {
   if (stream.player === 'Ashdi' || /(^|\.)ashdi\.vip$/i.test(host)) {
     return HLS_PROXY + (HLS_PROXY.indexOf('?') >= 0 ? '&' : '?') + 'url=' + encodeURIComponent(url) + '&hls=1&lists=1';
   }
+  /* Zetvideo (UAFlix) віддає 404 на деяких зарубіжних IP (зокрема іспанський Vodafone):
+     плейлисти й сегменти через наш VPS-проксі (не в UA_HOSTS, тож ліміт UA-проксі не йде). */
+  if (stream.player === 'Zetvideo' || /(^|\.)zetvideo\.net$/i.test(host)) {
+    return HLS_PROXY + (HLS_PROXY.indexOf('?') >= 0 ? '&' : '?') + 'url=' + encodeURIComponent(url) + '&hls=1';
+  }
   return url;
 }
 
